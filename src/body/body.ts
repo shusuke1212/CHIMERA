@@ -1,0 +1,145 @@
+import { add, angleTo, clamp, dist, fromAngle, scale, wrapAngle } from '../core/math';
+import type { Vec2 } from '../core/types';
+import type { BodyParams } from '../species/profiles';
+import { pushOutCircle } from '../world/geometry';
+import type { World } from '../world/world';
+
+export type Gait = 'walk' | 'run';
+
+/**
+ * 心 (Mind) が身体に出せる命令。運動制御の中身 (旋回・加減速・障害物回避・衝突) は
+ * このモジュールで事前実装されており、学習対象には含めない。
+ */
+export type MotorCommand =
+  | { kind: 'idle' }
+  | { kind: 'goto'; target: Vec2; gait: Gait }
+  | { kind: 'turn'; direction: 1 | -1 };
+
+const ARRIVE_DIST = 0.45;
+const STUCK_SECONDS = 2.5;
+const AVOID_OFFSETS = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6];
+
+export class Body {
+  pos: Vec2;
+  heading: number;
+  speed = 0;
+  /** 累積移動距離 */
+  distance = 0;
+  /** 直近ステップで動いた距離 */
+  lastStepDistance = 0;
+  arrived = false;
+  stuck = false;
+  blockedAhead = false;
+  cmd: MotorCommand = { kind: 'idle' };
+
+  private bestDist = Infinity;
+  private sinceImprove = 0;
+
+  constructor(
+    readonly params: BodyParams,
+    pos: Vec2,
+    heading: number,
+  ) {
+    this.pos = pos;
+    this.heading = heading;
+  }
+
+  get radius(): number {
+    return this.params.radius;
+  }
+
+  get gait(): Gait | null {
+    return this.cmd.kind === 'goto' ? this.cmd.gait : null;
+  }
+
+  command(cmd: MotorCommand): void {
+    const prev = this.cmd;
+    const same =
+      prev.kind === cmd.kind &&
+      (cmd.kind !== 'goto' || (prev.kind === 'goto' && dist(prev.target, cmd.target) < 0.3));
+    this.cmd = cmd;
+    if (!same) {
+      this.arrived = false;
+      this.stuck = false;
+      this.bestDist = Infinity;
+      this.sinceImprove = 0;
+    }
+  }
+
+  step(dt: number, world: World): void {
+    const before = this.pos;
+    const p = this.params;
+    this.blockedAhead = false;
+
+    switch (this.cmd.kind) {
+      case 'idle':
+        this.speed = Math.max(0, this.speed - p.accel * dt);
+        break;
+      case 'turn':
+        this.heading = wrapAngle(this.heading + this.cmd.direction * p.turnRate * dt);
+        this.speed = Math.max(0, this.speed - p.accel * dt);
+        break;
+      case 'goto': {
+        const d = dist(this.pos, this.cmd.target);
+        if (d < ARRIVE_DIST) {
+          this.arrived = true;
+          this.speed = Math.max(0, this.speed - p.accel * dt);
+          break;
+        }
+        const desired = this.avoid(angleTo(this.pos, this.cmd.target), world, Math.min(d, 2));
+        const dh = wrapAngle(desired - this.heading);
+        this.heading = wrapAngle(this.heading + clamp(dh, -p.turnRate * dt, p.turnRate * dt));
+        const max = this.cmd.gait === 'run' ? p.runSpeed : p.walkSpeed;
+        const facing = Math.cos(dh);
+        const target = max * (facing > 0 ? Math.max(0.15, facing) : 0.1);
+        const ds = clamp(target - this.speed, -p.accel * dt, p.accel * dt);
+        this.speed += ds;
+
+        // 進捗が止まったら stuck を立てる (行動選択側が選択肢を打ち切る手がかり)
+        if (d < this.bestDist - 0.2) {
+          this.bestDist = d;
+          this.sinceImprove = 0;
+        } else {
+          this.sinceImprove += dt;
+          if (this.sinceImprove > STUCK_SECONDS) this.stuck = true;
+        }
+        break;
+      }
+    }
+
+    if (this.speed > 0) {
+      let next = add(this.pos, scale(fromAngle(this.heading), this.speed * dt));
+      for (const o of world.obstacles) {
+        const pushed = pushOutCircle(next, this.radius, o);
+        if (pushed) next = pushed;
+      }
+      this.pos = world.clampToBounds(next, this.radius);
+    }
+    this.lastStepDistance = dist(before, this.pos);
+    this.distance += this.lastStepDistance;
+  }
+
+  /** 目標方向が塞がっていれば、近い角度で通れる方向を探す (ひげセンサー式の回避)。 */
+  private avoid(desired: number, world: World, look: number): number {
+    for (const off of AVOID_OFFSETS) {
+      const a = desired + off;
+      if (this.clear(a, world, look)) {
+        if (off !== 0) this.blockedAhead = true;
+        return a;
+      }
+    }
+    this.blockedAhead = true;
+    return desired;
+  }
+
+  private clear(angle: number, world: World, look: number): boolean {
+    const f = fromAngle(angle);
+    const side = scale(fromAngle(angle + Math.PI / 2), this.radius);
+    const end = add(this.pos, scale(f, look + this.radius));
+    if (!world.inBounds(end, this.radius * 0.5)) return false;
+    return (
+      world.lineOfSight(add(this.pos, side), add(end, side)) &&
+      world.lineOfSight(add(this.pos, scale(side, -1)), add(end, scale(side, -1)))
+    );
+  }
+}

@@ -1,0 +1,180 @@
+import type { Species } from '../core/types';
+import { MIND_MODES, type MindMode } from '../mind/brain';
+import { QLearner, type LearnerSnapshot } from '../mind/learner';
+import type { LongTermSnapshot } from '../mind/memory';
+import { Simulation, type MindStore, type TrialMetrics } from '../sim/simulation';
+import { getScenario, type Scenario } from './scenarios';
+
+export const CHIMERA_VERSION = '0.1.0';
+
+/**
+ * 実験条件。保存すると「同じ初期条件・同じ乱数シード」を後から再現できる。
+ * scenario を埋め込んでおくと、コード側の施設定義が変わっても同じ配置で再現できる。
+ */
+export interface ExperimentConfig {
+  scenarioId: string;
+  species: Species;
+  /** rule-only = 学習 OFF (既定)。hybrid = ルール + 経験学習。learn-only は実験用。 */
+  mode: MindMode;
+  smell: boolean;
+  trials: number;
+  seed: number;
+  persistLongTerm: boolean;
+  scenario?: Scenario;
+}
+
+export const DEFAULT_CONFIG: ExperimentConfig = {
+  scenarioId: 'open-field',
+  species: 'monkey',
+  mode: 'rule-only',
+  smell: false,
+  trials: 10,
+  seed: 1,
+  persistLongTerm: false,
+};
+
+export type TrialRecord = TrialMetrics & { trial: number };
+
+export interface ExperimentResult {
+  kind: 'chimera-experiment';
+  version: string;
+  config: ExperimentConfig;
+  trials: TrialRecord[];
+  summary: AgentSummary[];
+  minds: Record<string, { learner: LearnerSnapshot; longTerm?: LongTermSnapshot }>;
+}
+
+export interface ConditionsFile {
+  kind: 'chimera-conditions';
+  version: string;
+  config: ExperimentConfig;
+}
+
+export interface AgentSummary {
+  agentId: string;
+  species: string;
+  meanFoodFirstHalf: number;
+  meanFoodSecondHalf: number;
+  meanTimeToFirstFood: number | null;
+  survivalRate: number;
+}
+
+export function trialSeed(base: number, trial: number): number {
+  return (base * 1000003 + trial * 7919) >>> 0;
+}
+
+export function resolveScenario(cfg: ExperimentConfig): Scenario {
+  return cfg.scenario ?? getScenario(cfg.scenarioId);
+}
+
+/** 保存用: 施設定義を埋め込んだ完全な初期条件 */
+export function withEmbeddedScenario(cfg: ExperimentConfig): ExperimentConfig {
+  return { ...cfg, scenario: structuredClone(resolveScenario(cfg)) };
+}
+
+export function createSimulation(cfg: ExperimentConfig, trial: number, minds?: Map<string, MindStore>): Simulation {
+  return new Simulation(resolveScenario(cfg), {
+    seed: trialSeed(cfg.seed, trial),
+    species: cfg.species,
+    mode: cfg.mode,
+    smell: cfg.smell,
+    minds,
+    persistLongTerm: cfg.persistLongTerm,
+  });
+}
+
+export function runTrial(cfg: ExperimentConfig, trial: number, minds: Map<string, MindStore>): TrialRecord {
+  return { trial, ...createSimulation(cfg, trial, minds).runToEnd() };
+}
+
+/** 同じ個体 (の経験) で試行を繰り返す。学習 ON なら試行をまたいで蓄積する。 */
+export function runExperiment(cfg: ExperimentConfig, onTrial?: (t: TrialRecord) => void): ExperimentResult {
+  const minds = new Map<string, MindStore>();
+  const trials: TrialRecord[] = [];
+  for (let i = 0; i < cfg.trials; i++) {
+    const t = runTrial(cfg, i, minds);
+    trials.push(t);
+    onTrial?.(t);
+  }
+  return buildResult(cfg, trials, minds);
+}
+
+/**
+ * 再現性の確認: 同じ条件・同じ試行番号で2回走らせ、指紋が一致するかを見る。
+ * 学習状態の影響を除くため、それぞれ空の経験から始める。
+ */
+export function verifyReproducibility(cfg: ExperimentConfig, trial = 0): { ok: boolean; a: string; b: string } {
+  const a = createSimulation(cfg, trial, new Map()).runToEnd().fingerprint;
+  const b = createSimulation(cfg, trial, new Map()).runToEnd().fingerprint;
+  return { ok: a === b, a, b };
+}
+
+export function buildResult(cfg: ExperimentConfig, trials: TrialRecord[], minds: Map<string, MindStore>): ExperimentResult {
+  return {
+    kind: 'chimera-experiment',
+    version: CHIMERA_VERSION,
+    config: withEmbeddedScenario(cfg),
+    trials,
+    summary: summarize(trials),
+    minds: Object.fromEntries([...minds].map(([id, m]) => [id, { learner: m.learner.toJSON(), longTerm: m.longTerm }])),
+  };
+}
+
+export function conditionsFile(cfg: ExperimentConfig): ConditionsFile {
+  return { kind: 'chimera-conditions', version: CHIMERA_VERSION, config: withEmbeddedScenario(cfg) };
+}
+
+/** 条件ファイル・実験データファイルのどちらでも読み込める */
+export function parseSaved(json: unknown): { config: ExperimentConfig; result?: ExperimentResult } {
+  const o = json as Partial<ExperimentResult | ConditionsFile>;
+  if (!o || (o.kind !== 'chimera-experiment' && o.kind !== 'chimera-conditions') || !o.config) {
+    throw new Error('CHIMERA の条件ファイルまたは実験データではありません');
+  }
+  const config = { ...DEFAULT_CONFIG, ...o.config };
+  if (!MIND_MODES.includes(config.mode)) throw new Error(`不明なモード: ${config.mode}`);
+  if (config.species !== 'monkey' && config.species !== 'cat') throw new Error(`不明な種: ${config.species}`);
+  return { config, result: o.kind === 'chimera-experiment' ? (o as ExperimentResult) : undefined };
+}
+
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+
+export function summarize(trials: TrialMetrics[]): AgentSummary[] {
+  if (trials.length === 0) return [];
+  const half = Math.max(1, Math.floor(trials.length / 2));
+  return trials[0].agents.map((a0, idx) => {
+    const series = trials.map((t) => t.agents[idx]);
+    const firsts = series.map((s) => s.timeToFirstFood).filter((x): x is number => x !== null);
+    return {
+      agentId: a0.agentId,
+      species: a0.species,
+      meanFoodFirstHalf: mean(series.slice(0, half).map((s) => s.foodEaten)),
+      meanFoodSecondHalf: mean(series.slice(half).map((s) => s.foodEaten)),
+      meanTimeToFirstFood: firsts.length ? mean(firsts) : null,
+      survivalRate: mean(series.map((s) => (s.survived ? 1 : 0))),
+    };
+  });
+}
+
+export function restoreMinds(snap: ExperimentResult['minds']): Map<string, MindStore> {
+  return new Map(
+    Object.entries(snap).map(([id, m]) => [id, { learner: QLearner.fromJSON(m.learner), longTerm: m.longTerm }]),
+  );
+}
+
+/** 1行 = 1試行 × 1個体 の CSV */
+export function toCSV(result: ExperimentResult): string {
+  const head = [
+    'trial', 'seed', 'scenario', 'mode', 'agent', 'species', 'targets_reached', 'time_to_first_target',
+    'distance', 'coverage', 'final_energy', 'survived', 'survival_time', 'fingerprint',
+  ];
+  const rows = result.trials.flatMap((t) =>
+    t.agents.map((a) =>
+      [
+        t.trial, t.seed, t.scenarioId, t.mode, a.agentId, a.species, a.foodEaten,
+        a.timeToFirstFood?.toFixed(2) ?? '', a.distance.toFixed(2), a.coverage.toFixed(4),
+        a.finalEnergy.toFixed(2), a.survived ? 1 : 0, a.survivalTime.toFixed(2), t.fingerprint,
+      ].join(','),
+    ),
+  );
+  return [head.join(','), ...rows].join('\n') + '\n';
+}
