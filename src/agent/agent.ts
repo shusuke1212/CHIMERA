@@ -1,0 +1,110 @@
+import { dist } from '../core/math';
+import type { Rng } from '../core/rng';
+import type { Species, Vec2 } from '../core/types';
+import { Body } from '../body/body';
+import { Brain, type MindMode } from '../mind/brain';
+import type { QLearner } from '../mind/learner';
+import { inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
+import type { SpeciesProfile } from '../species/profiles';
+import type { World } from '../world/world';
+
+export interface AgentStats {
+  foodEaten: number;
+  firstFoodTime: number | null;
+  deathTime: number | null;
+}
+
+export type AgentEvent =
+  | { type: 'ate'; agentId: string; foodId: number; energy: number; pos: Vec2 }
+  | { type: 'exhausted'; agentId: string; pos: Vec2 };
+
+const EAT_REACH = 0.4;
+/** 報酬 = エネルギー変化量 (最大値で正規化) × このスケール */
+const REWARD_SCALE = 10;
+
+/**
+ * 1個体 = 身体 (Body, 事前実装) + 心 (Brain, 研究対象) + 生理 (エネルギー)。
+ * 1ステップは「知覚 → 記憶更新・行動選択 → 運動 → 摂食反射 → 代謝」の順。
+ */
+export class Agent {
+  readonly body: Body;
+  readonly brain: Brain;
+  energy: number;
+  alive = true;
+  readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
+
+  constructor(
+    readonly id: string,
+    readonly profile: SpeciesProfile,
+    pos: Vec2,
+    heading: number,
+    mode: MindMode,
+    learner: QLearner,
+    world: World,
+  ) {
+    this.body = new Body(profile.body, pos, heading);
+    this.brain = new Brain(profile, mode, learner, world.cfg);
+    this.energy = profile.physiology.startEnergy;
+  }
+
+  get species(): Species {
+    return this.profile.species;
+  }
+
+  get energy01(): number {
+    return this.energy / this.profile.physiology.maxEnergy;
+  }
+
+  view(): OtherAgentView {
+    return { id: this.id, species: this.species, pos: this.body.pos };
+  }
+
+  step(dt: number, time: number, world: World, others: OtherAgentView[], rng: Rng, emit: (e: AgentEvent) => void): void {
+    if (!this.alive) return;
+    const senses = this.profile.senses;
+    const self = { pos: this.body.pos, heading: this.body.heading };
+    const percept: Percept = {
+      ...perceive(self, senses, world, others, rng),
+      time,
+      dt,
+      energy01: this.energy01,
+      blocked: this.body.blockedAhead,
+      stuck: this.body.stuck,
+      arrived: this.body.arrived,
+    };
+
+    const cmd = this.brain.decide(percept, {
+      canSee: (p) => inView({ pos: this.body.pos, heading: this.body.heading }, senses, world, p),
+      isFree: (p) => world.isFree(p, this.body.radius),
+      rng,
+    });
+    this.body.command(cmd);
+    this.body.step(dt, world);
+
+    const before = this.energy;
+    // 摂食は反射 (運動系と同じく事前実装): 届く距離の餌は自動で食べる
+    for (const f of world.food) {
+      if (!f.active || dist(f.pos, this.body.pos) > this.body.radius + EAT_REACH) continue;
+      const gained = world.consume(f);
+      this.energy = Math.min(this.profile.physiology.maxEnergy, this.energy + gained);
+      this.stats.foodEaten++;
+      this.stats.firstFoodTime ??= time;
+      this.brain.onAte(f.pos, `food:${f.id}`, time);
+      emit({ type: 'ate', agentId: this.id, foodId: f.id, energy: gained, pos: { ...f.pos } });
+    }
+
+    const ph = this.profile.physiology;
+    const resting = this.brain.current?.id === 'rest';
+    const gaitMul = this.body.gait === 'run' ? 1.6 : 1;
+    this.energy -= ph.metabolism * dt * (resting ? 0.5 : 1) + ph.moveCost * this.body.lastStepDistance * gaitMul;
+    this.brain.addReward(((this.energy - before) / ph.maxEnergy) * REWARD_SCALE);
+
+    if (this.energy <= 0) {
+      this.energy = 0;
+      this.alive = false;
+      this.stats.deathTime = time;
+      this.brain.finish({ ...percept, time: time + dt, energy01: 0 });
+      emit({ type: 'exhausted', agentId: this.id, pos: { ...this.body.pos } });
+    }
+  }
+}
