@@ -1,5 +1,6 @@
 import { Agent, type AgentEvent } from '../agent/agent';
 import { Rng } from '../core/rng';
+import type { Species } from '../core/types';
 import { Brain, type MindMode } from '../mind/brain';
 import type { QLearner } from '../mind/learner';
 import type { LongTermSnapshot } from '../mind/memory';
@@ -8,7 +9,7 @@ import { PROFILES } from '../species/profiles';
 import type { Scenario } from '../experiment/scenarios';
 import { World } from '../world/world';
 
-/** 試行をまたいで個体が持ち越す「経験」 */
+/** 試行をまたいで個体が持ち越す「経験」 (学習 ON のときだけ使われる) */
 export interface MindStore {
   learner: QLearner;
   longTerm?: LongTermSnapshot;
@@ -16,14 +17,21 @@ export interface MindStore {
 
 export interface SimOptions {
   seed: number;
+  species: Species;
+  /** rule-only = 学習 OFF */
   mode: MindMode;
+  /** 嗅覚を使うか (初回範囲では OFF) */
+  smell?: boolean;
   /** agentId → 経験。渡すと学習が試行をまたいで蓄積する (中身は破壊的に更新される) */
   minds?: Map<string, MindStore>;
-  /** 長期空間記憶 (餌場の価値) も持ち越すか */
+  /** 長期空間記憶も持ち越すか */
   persistLongTerm?: boolean;
 }
 
 export type SimEvent = AgentEvent & { t: number };
+
+/** 軌跡の1点 [時刻, x, z] (真の位置) */
+export type TrajectoryPoint = [number, number, number];
 
 export interface AgentTrialMetrics {
   agentId: string;
@@ -45,17 +53,25 @@ export interface TrialMetrics {
   mode: MindMode;
   seed: number;
   duration: number;
+  /** 同じ初期条件・シードなら必ず一致する値 (再現性の確認用) */
+  fingerprint: string;
   agents: AgentTrialMetrics[];
 }
+
+const MAX_EVENTS = 5000;
+const TRAJECTORY_INTERVAL = 0.5;
 
 /** 固定刻みで進む決定論的シミュレーション。描画とは独立しており Node でも動く。 */
 export class Simulation {
   static readonly DT = 0.05;
   time = 0;
+  stepCount = 0;
   readonly world: World;
   readonly agents: Agent[];
   readonly events: SimEvent[] = [];
+  readonly trajectories = new Map<string, TrajectoryPoint[]>();
   private readonly rng: Rng;
+  private hash = 0x811c9dc5;
 
   constructor(
     readonly scenario: Scenario,
@@ -63,20 +79,19 @@ export class Simulation {
   ) {
     this.rng = new Rng(opts.seed);
     this.world = new World(scenario.world, this.rng);
-    const counts: Record<string, number> = {};
-    this.agents = scenario.agents.map((spawn) => {
-      const n = (counts[spawn.species] = (counts[spawn.species] ?? -1) + 1);
-      const id = `${spawn.species}-${n}`;
-      const profile = PROFILES[spawn.species];
-      let store = opts.minds?.get(id);
-      if (!store) {
-        store = { learner: Brain.createLearner(profile) };
-        opts.minds?.set(id, store);
-      }
-      const agent = new Agent(id, profile, { ...spawn.pos }, spawn.heading, opts.mode, store.learner, this.world);
-      if (opts.persistLongTerm && store.longTerm) agent.brain.memory.importLongTerm(store.longTerm);
-      return agent;
-    });
+    const profile = PROFILES[opts.species];
+    const id = `${opts.species}-0`;
+    let store = opts.minds?.get(id);
+    if (!store) {
+      store = { learner: Brain.createLearner(profile) };
+      opts.minds?.set(id, store);
+    }
+    const agent = new Agent(id, profile, { ...scenario.spawn.pos }, scenario.spawn.heading, opts.mode, store.learner, this.world);
+    agent.smell = opts.smell ?? false;
+    if (opts.persistLongTerm && store.longTerm) agent.brain.memory.importLongTerm(store.longTerm);
+    // v0.1 の初回範囲は実験体1体。複数個体は将来の拡張 (Agent 配列のまま保持する)
+    this.agents = [agent];
+    this.recordTrajectory();
   }
 
   get done(): boolean {
@@ -88,11 +103,15 @@ export class Simulation {
     this.world.step(dt);
     const views = this.agents.filter((a) => a.alive).map((a) => a.view());
     for (const a of this.agents) {
-      a.step(dt, this.time, this.world, views.filter((v) => v.id !== a.id), this.rng, (e) =>
-        this.events.push({ ...e, t: this.time }),
-      );
+      a.step(dt, this.time, this.world, views.filter((v) => v.id !== a.id), this.rng, (e) => {
+        this.events.push({ ...e, t: this.time });
+        if (this.events.length > MAX_EVENTS) this.events.shift();
+      });
+      this.mix(a.body.pos.x, a.body.pos.z, a.body.heading, a.energy);
     }
     this.time += dt;
+    this.stepCount++;
+    if (this.stepCount % Math.round(TRAJECTORY_INTERVAL / dt) === 0) this.recordTrajectory();
   }
 
   runToEnd(): TrialMetrics {
@@ -111,12 +130,18 @@ export class Simulation {
     return this.metrics();
   }
 
+  /** 全ステップの位置・向き・エネルギーから作る指紋。1ビットでも挙動が違えば変わる。 */
+  fingerprint(): string {
+    return (this.hash >>> 0).toString(16).padStart(8, '0') + '-' + this.stepCount;
+  }
+
   metrics(): TrialMetrics {
     return {
       scenarioId: this.scenario.id,
       mode: this.opts.mode,
       seed: this.opts.seed,
       duration: this.time,
+      fingerprint: this.fingerprint(),
       agents: this.agents.map((a) => ({
         agentId: a.id,
         species: a.species,
@@ -133,5 +158,24 @@ export class Simulation {
       })),
     };
   }
-}
 
+  private recordTrajectory(): void {
+    for (const a of this.agents) {
+      let tr = this.trajectories.get(a.id);
+      if (!tr) this.trajectories.set(a.id, (tr = []));
+      if (a.alive || tr.length === 0) tr.push([+this.time.toFixed(2), +a.body.pos.x.toFixed(3), +a.body.pos.z.toFixed(3)]);
+    }
+  }
+
+  /** FNV-1a 風に数値を混ぜる */
+  private mix(...xs: number[]): void {
+    const buf = new Float64Array(xs);
+    const bytes = new Uint8Array(buf.buffer);
+    let h = this.hash;
+    for (const b of bytes) {
+      h ^= b;
+      h = Math.imul(h, 0x01000193);
+    }
+    this.hash = h >>> 0;
+  }
+}

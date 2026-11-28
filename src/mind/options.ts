@@ -15,9 +15,9 @@ export const OPTION_IDS = [
 export type OptionId = (typeof OPTION_IDS)[number];
 
 export const OPTION_LABELS: Record<OptionId, string> = {
-  eat_visible: '見えている餌へ',
-  recall_food: '記憶の餌へ',
-  forage_site: '餌場へ',
+  eat_visible: '見えているターゲットへ',
+  recall_food: '記憶したターゲットへ',
+  forage_site: '見つけたことのある区域へ',
   follow_scent: '匂いを追う',
   explore: '探索',
   scan: '見回す',

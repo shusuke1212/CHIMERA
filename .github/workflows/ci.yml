@@ -5,8 +5,13 @@ on:
   pull_request:
 
 jobs:
+  # 型チェック・単体テスト・ビルド・ヘッドレス実験 (Linux と Windows)
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,5 +22,26 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Smoke experiment
-        run: npm run experiment -- --scenario fixed-patches --trials 3 --out /tmp/chimera-results
+      - name: Reproducibility check
+        run: npm run experiment -- --verify
+
+  # Windows 上の Chrome と Edge で実際に画面を操作する
+  browser-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, msedge]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run e2e -- --browser ${{ matrix.browser }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.browser }}
+          path: e2e-output/

@@ -4,6 +4,21 @@ import type { Agent } from '../agent/agent';
 import type { Simulation } from '../sim/simulation';
 import { createAgentMesh, type AgentMesh } from './agentMesh';
 
+/** 表示レイヤー。真の世界情報と動物の認識を別々に ON/OFF できる。 */
+export interface Layers {
+  /** 真のターゲット位置 (動物は参照できない) */
+  truth: boolean;
+  /** 動物の認識: 視認中 (推定位置) と記憶 (最後に確認した位置) */
+  perceived: boolean;
+  vision: boolean;
+  trail: boolean;
+  follow: boolean;
+}
+
+const COLOR_SEEN = 0x4fd8ff;
+const COLOR_REMEMBERED = 0xffd84f;
+const MAX_MARKERS = 32;
+
 /**
  * Three.js による描画。シミュレーションの状態を読むだけで、書き換えない。
  * シミュレーション座標 (x, z) はそのまま Three の (x, 0, z) に対応する。
@@ -19,9 +34,12 @@ export class SceneView {
   private visionCone: THREE.Mesh;
   private targetMarker: THREE.Mesh;
   private selectionRing: THREE.Mesh;
-  private raycaster = new THREE.Raycaster();
   private gaitPhase = new Map<string, number>();
-  onPick: (agentId: string) => void = () => {};
+  private seenMarkers: THREE.Mesh[] = [];
+  private rememberedMarkers: THREE.Mesh[] = [];
+  private sightLines: THREE.LineSegments;
+  private trail: THREE.Line;
+  private lastFollow: THREE.Vector3 | null = null;
 
   constructor(private readonly container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -56,7 +74,7 @@ export class SceneView {
     this.scene.add(this.visionCone);
     this.targetMarker = new THREE.Mesh(
       new THREE.RingGeometry(0.25, 0.35, 24).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xffe066 }),
+      new THREE.MeshBasicMaterial({ color: 0xff6bd6 }),
     );
     this.scene.add(this.targetMarker);
     this.selectionRing = new THREE.Mesh(
@@ -65,7 +83,26 @@ export class SceneView {
     );
     this.scene.add(this.selectionRing);
 
-    this.renderer.domElement.addEventListener('pointerup', (e) => this.pick(e));
+    const ring = (color: number, inner: number, outer: number, opacity: number) =>
+      new THREE.Mesh(
+        new THREE.RingGeometry(inner, outer, 28).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false }),
+      );
+    for (let i = 0; i < MAX_MARKERS; i++) {
+      const a = ring(COLOR_SEEN, 0.32, 0.44, 0.95);
+      const b = ring(COLOR_REMEMBERED, 0.3, 0.4, 0.75);
+      a.visible = b.visible = false;
+      this.scene.add(a, b);
+      this.seenMarkers.push(a);
+      this.rememberedMarkers.push(b);
+    }
+    this.sightLines = new THREE.LineSegments(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: COLOR_SEEN, transparent: true, opacity: 0.6 }),
+    );
+    this.scene.add(this.sightLines);
+    this.trail = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 }));
+    this.scene.add(this.trail);
     new ResizeObserver(() => this.resize()).observe(container);
     this.resize();
   }
@@ -145,14 +182,20 @@ export class SceneView {
     }
   }
 
-  sync(sim: Simulation, selectedId: string | null, realDt: number): void {
+  resetCamera(): void {
+    this.camera.position.set(0, 26, 24);
+    this.controls.target.set(0, 0, 0);
+    this.lastFollow = null;
+  }
+
+  sync(sim: Simulation, layers: Layers, realDt: number): void {
+    // ---- 真の世界 ----
     sim.world.food.forEach((f, i) => {
       const m = this.foodMeshes[i];
-      m.visible = f.active;
+      m.visible = layers.truth && f.active;
       m.position.set(f.pos.x, 0.18 + Math.sin(sim.time * 2 + i) * 0.03, f.pos.z);
     });
 
-    let selected: Agent | null = null;
     for (const a of sim.agents) {
       const mesh = this.agentMeshes.get(a.id);
       if (!mesh) continue;
@@ -166,28 +209,91 @@ export class SceneView {
       const swing = Math.min(0.6, a.body.speed * 0.25);
       mesh.legs.forEach((l, i) => (l.rotation.z = Math.sin(phase + (i === 0 || i === 3 ? 0 : Math.PI)) * swing));
       mesh.tail.rotation.x = Math.sin(sim.time * 1.5 + phase * 0.2) * 0.25;
-      if (a.id === selectedId) selected = a;
     }
 
-    if (selected) {
-      const s = selected.profile.senses;
-      const fov = (s.fovDeg * Math.PI) / 180;
+    const subject = sim.agents[0];
+    this.syncPerception(subject, layers);
+
+    if (subject && layers.vision && subject.alive) {
+      const s = subject.profile.senses;
       this.visionCone.geometry.dispose();
-      this.visionCone.geometry = this.visionFan(sim, selected, fov, s.visionRange);
+      this.visionCone.geometry = this.visionFan(sim, subject, (s.fovDeg * Math.PI) / 180, s.visionRange);
       this.visionCone.position.set(0, 0.03, 0);
-      this.visionCone.rotation.y = 0;
-      this.visionCone.visible = selected.alive;
-      this.selectionRing.position.set(selected.body.pos.x, 0.04, selected.body.pos.z);
-      this.selectionRing.visible = true;
-      const t = selected.brain.current?.target;
-      this.targetMarker.visible = !!t && selected.alive;
-      if (t) this.targetMarker.position.set(t.x, 0.05, t.z);
+      this.visionCone.visible = true;
     } else {
-      this.visionCone.visible = this.selectionRing.visible = this.targetMarker.visible = false;
+      this.visionCone.visible = false;
+    }
+
+    if (subject) {
+      this.selectionRing.position.set(subject.body.pos.x, 0.04, subject.body.pos.z);
+      this.selectionRing.visible = true;
+      const t = subject.brain.current?.target;
+      this.targetMarker.visible = layers.perceived && !!t && subject.alive;
+      if (t) this.targetMarker.position.set(t.x, 0.05, t.z);
+    }
+
+    const tr = subject ? sim.trajectories.get(subject.id) : undefined;
+    this.trail.visible = layers.trail && !!tr;
+    if (tr && layers.trail) {
+      const pts = tr.map(([, x, z]) => new THREE.Vector3(x, 0.06, z));
+      pts.push(new THREE.Vector3(subject.body.pos.x, 0.06, subject.body.pos.z));
+      this.trail.geometry.dispose();
+      this.trail.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    }
+
+    if (subject && layers.follow) {
+      const p = new THREE.Vector3(subject.body.pos.x, 0, subject.body.pos.z);
+      if (this.lastFollow) {
+        const d = p.clone().sub(this.lastFollow);
+        this.camera.position.add(d);
+        this.controls.target.add(d);
+      } else {
+        this.controls.target.copy(p);
+      }
+      this.lastFollow = p;
+    } else {
+      this.lastFollow = null;
     }
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** 動物の認識を描く。位置はすべて知覚・記憶上の推定値で、真の位置ではない。 */
+  private syncPerception(a: Agent | undefined, layers: Layers): void {
+    const hideFrom = (arr: THREE.Mesh[], n: number) => {
+      for (let i = n; i < arr.length; i++) arr[i].visible = false;
+    };
+    const percept = a?.brain.lastPercept;
+    if (!a || !percept || !layers.perceived) {
+      hideFrom(this.seenMarkers, 0);
+      hideFrom(this.rememberedMarkers, 0);
+      this.sightLines.visible = false;
+      return;
+    }
+    const seen = percept.visible.filter((o) => o.kind === 'food').slice(0, MAX_MARKERS);
+    const seenIds = new Set(seen.map((o) => o.id));
+    const line: number[] = [];
+    seen.forEach((o, i) => {
+      const m = this.seenMarkers[i];
+      m.position.set(o.pos.x, 0.07, o.pos.z);
+      m.visible = true;
+      line.push(a.body.pos.x, 0.5, a.body.pos.z, o.pos.x, 0.1, o.pos.z);
+    });
+    hideFrom(this.seenMarkers, seen.length);
+    this.sightLines.geometry.dispose();
+    this.sightLines.geometry = new THREE.BufferGeometry();
+    this.sightLines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(line, 3));
+    this.sightLines.visible = line.length > 0;
+
+    let n = 0;
+    for (const e of a.brain.memory.working.values()) {
+      if (e.kind !== 'food' || seenIds.has(e.id) || n >= MAX_MARKERS) continue;
+      const m = this.rememberedMarkers[n++];
+      m.position.set(e.pos.x, 0.065, e.pos.z);
+      m.visible = true;
+    }
+    hideFrom(this.rememberedMarkers, n);
   }
 
   /** 遮蔽を反映した視野の扇形 (ワールド座標)。実際の知覚と同じ判定で切り取る。 */
@@ -206,18 +312,6 @@ export class SceneView {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     g.setIndex(idx);
     return g;
-  }
-
-  private pick(e: PointerEvent): void {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    for (const [id, m] of this.agentMeshes) {
-      if (this.raycaster.intersectObject(m.root, true).length > 0) {
-        this.onPick(id);
-        return;
-      }
-    }
   }
 
   private disposeGroup(g: THREE.Group): void {

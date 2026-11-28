@@ -50,3 +50,20 @@ canvas.map { width: 100%; image-rendering: pixelated; border: 1px solid var(--li
   #viewport { height: 55vh; }
   #panel { border-left: 0; border-top: 1px solid var(--line); }
 }
+h3 { font-size: 12px; margin: 10px 0 4px; color: var(--text); font-weight: 600; }
+h2.perceived { color: #4fd8ff; border-top: 1px solid #23404d; padding-top: 10px; }
+h2.truth { color: #ff9a4f; border-top: 1px solid #4d3423; padding-top: 10px; }
+.layers { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; }
+label.chip { display: inline-flex; gap: 4px; margin: 0; color: var(--text); }
+button:disabled { opacity: 0.4; cursor: default; }
+.legend-box { top: auto; bottom: 10px; line-height: 1.7; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.sw.truth { background: #ff8a3d; }
+.sw.seen { border: 2px solid #4fd8ff; }
+.sw.mem { border: 2px solid #ffd84f; }
+.sw.goal { border: 2px solid #ff6bd6; }
+.ev-seen { color: #4fd8ff; }
+.ev-lost, .ev-memory { color: #ffd84f; }
+.ev-ate { color: var(--good); }
+.ev-exhausted { color: var(--warn); }
+@media (max-width: 800px) { .legend-box { display: none; } }

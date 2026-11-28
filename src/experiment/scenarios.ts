@@ -1,8 +1,8 @@
-import type { AABB, Landmark, Species, Vec2 } from '../core/types';
+import type { AABB, Landmark, Vec2 } from '../core/types';
 import type { WorldConfig } from '../world/world';
 
+/** 実験体の初期位置と向き。種は実験条件 (ExperimentConfig.species) で決める。 */
 export interface AgentSpawn {
-  species: Species;
   pos: Vec2;
   heading: number;
 }
@@ -14,7 +14,7 @@ export interface Scenario {
   purpose: string;
   duration: number;
   world: WorldConfig;
-  agents: AgentSpawn[];
+  spawn: AgentSpawn;
 }
 
 const box = (cx: number, cz: number, w: number, d: number, height = 1.5): AABB => ({
@@ -32,16 +32,13 @@ const cornerLandmarks = (hw: number, hd: number): Landmark[] => [
   { id: 3, pos: { x: -hw + 1, z: hd - 1 }, color: 0x9b59b6 },
 ];
 
-const pair = (a: Vec2, b: Vec2): AgentSpawn[] => [
-  { species: 'monkey', pos: a, heading: 0 },
-  { species: 'cat', pos: b, heading: Math.PI },
-];
+const at = (pos: Vec2, heading = 0): AgentSpawn => ({ pos, heading });
 
 export const SCENARIOS: Scenario[] = [
   {
     id: 'open-field',
     name: 'オープンフィールド',
-    purpose: '基本的な採餌と探索。餌はランダムに出現・再出現する。',
+    purpose: '基本の施設。障害物の間に置かれたターゲットを、視覚で発見して近づけるか。ターゲットは取ると別の場所に再出現する。',
     duration: 180,
     world: {
       width: 30,
@@ -50,12 +47,12 @@ export const SCENARIOS: Scenario[] = [
       landmarks: cornerLandmarks(15, 15),
       food: { count: 6, energy: 25, respawnDelay: 8 },
     },
-    agents: pair({ x: -2, z: 0 }, { x: 2, z: 0 }),
+    spawn: at({ x: 0, z: 0 }),
   },
   {
     id: 'fixed-patches',
     name: '固定餌場',
-    purpose: '空間記憶と経験学習。餌は常に2つの餌場にだけ出現する。試行を重ねると餌場へ直行するようになるか。',
+    purpose: 'ターゲットは常に2か所の決まった区域にだけ出現する。一度見つけた場所を記憶して戻れるか。',
     duration: 180,
     world: {
       width: 30,
@@ -72,12 +69,12 @@ export const SCENARIOS: Scenario[] = [
         ],
       },
     },
-    agents: pair({ x: -1, z: 0 }, { x: 1, z: 0 }),
+    spawn: at({ x: 0, z: 0 }),
   },
   {
     id: 'occluded-rooms',
     name: '遮蔽された部屋',
-    purpose: '視覚の遮蔽と嗅覚。壁で区切られた3部屋。見えない餌を匂いで見つけられるか。',
+    purpose: '壁で区切られた3部屋。壁の向こうのターゲットは見えない。遮蔽と探索の観察用。',
     duration: 180,
     world: {
       width: 36,
@@ -94,7 +91,7 @@ export const SCENARIOS: Scenario[] = [
       landmarks: cornerLandmarks(18, 12),
       food: { count: 5, energy: 25, respawnDelay: 10 },
     },
-    agents: pair({ x: -1.5, z: -3 }, { x: 1.5, z: 3 }),
+    spawn: at({ x: 0, z: 0 }, Math.PI / 2),
   },
 ];
 

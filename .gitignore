@@ -4,3 +4,4 @@ results/
 *.log
 .DS_Store
 .vite/
+e2e-output/

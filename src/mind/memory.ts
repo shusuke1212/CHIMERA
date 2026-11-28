@@ -42,6 +42,8 @@ export class Memory {
   readonly visits: Float32Array;
   readonly foodValue: Float32Array;
   readonly episodes: Episode[] = [];
+  /** これまでに記録したエピソードの総数 (episodes は古いものから捨てられる) */
+  episodeTotal = 0;
   private readonly ox: number;
   private readonly oz: number;
 
@@ -178,6 +180,7 @@ export class Memory {
 
   private addEpisode(e: Episode): void {
     this.episodes.push(e);
+    this.episodeTotal++;
     if (this.episodes.length > MAX_EPISODES) this.episodes.shift();
   }
 }

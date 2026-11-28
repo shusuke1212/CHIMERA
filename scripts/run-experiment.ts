@@ -1,52 +1,80 @@
 /**
- * ヘッドレス実験ランナー (描画なしで高速に試行を回す)。
- *   npm run experiment -- --scenario fixed-patches --trials 20 --mode hybrid --seed 1
+ * ヘッドレス実験ランナー (描画なしで試行を回す)。
+ *   npm run experiment -- --scenario open-field --species monkey --trials 10 --seed 1
+ *   npm run experiment -- --learning on            (学習 ON。既定は OFF)
+ *   npm run experiment -- --conditions saved.json  (保存した条件ファイル・実験データから再現)
+ *   npm run experiment -- --verify                 (再現性の確認のみ)
  * 結果は results/ に JSON と CSV で保存される。
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Species } from '../src/core/types';
 import { MIND_MODES, type MindMode } from '../src/mind/brain';
-import { runExperiment, toCSV, type ExperimentConfig } from '../src/experiment/runner';
+import {
+  DEFAULT_CONFIG,
+  parseSaved,
+  runExperiment,
+  toCSV,
+  verifyReproducibility,
+  type ExperimentConfig,
+} from '../src/experiment/runner';
 import { SCENARIOS } from '../src/experiment/scenarios';
 
-function arg(name: string, fallback: string): string {
-  const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
-}
-
-const cfg: ExperimentConfig = {
-  scenarioId: arg('scenario', 'open-field'),
-  mode: arg('mode', 'hybrid') as MindMode,
-  trials: Number(arg('trials', '10')),
-  seed: Number(arg('seed', '1')),
-  persistLongTerm: arg('persist-long-term', 'true') !== 'false',
+const argv = process.argv.slice(2);
+const arg = (name: string): string | undefined => {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : undefined;
 };
+const flag = (name: string) => argv.includes(`--${name}`);
+
+let cfg: ExperimentConfig = { ...DEFAULT_CONFIG };
+const condPath = arg('conditions');
+if (condPath) cfg = parseSaved(JSON.parse(readFileSync(condPath, 'utf8'))).config;
+if (arg('scenario')) cfg = { ...cfg, scenarioId: arg('scenario')!, scenario: undefined };
+if (arg('species')) cfg.species = arg('species') as Species;
+if (arg('trials')) cfg.trials = Number(arg('trials'));
+if (arg('seed')) cfg.seed = Number(arg('seed'));
+if (arg('learning')) cfg.mode = arg('learning') === 'on' ? 'hybrid' : 'rule-only';
+if (arg('mode')) cfg.mode = arg('mode') as MindMode;
+if (arg('smell')) cfg.smell = arg('smell') === 'on';
+cfg.persistLongTerm = cfg.mode !== 'rule-only';
+
 if (!MIND_MODES.includes(cfg.mode)) throw new Error(`--mode must be one of ${MIND_MODES.join(', ')}`);
-if (!SCENARIOS.some((s) => s.id === cfg.scenarioId)) {
+if (cfg.species !== 'monkey' && cfg.species !== 'cat') throw new Error('--species must be monkey or cat');
+if (!cfg.scenario && !SCENARIOS.some((s) => s.id === cfg.scenarioId)) {
   throw new Error(`--scenario must be one of ${SCENARIOS.map((s) => s.id).join(', ')}`);
 }
 
-console.log(`CHIMERA experiment: ${JSON.stringify(cfg)}`);
+const { scenario: _embedded, ...shown } = cfg;
+console.log(`CHIMERA experiment: ${JSON.stringify(shown)}`);
+
+const v = verifyReproducibility(cfg);
+console.log(`reproducibility (trial 0 twice): ${v.ok ? 'OK' : 'MISMATCH'}  ${v.a} / ${v.b}`);
+if (!v.ok) process.exitCode = 1;
+if (flag('verify')) process.exit();
+
 const t0 = Date.now();
 const result = runExperiment(cfg, (t) => {
-  const line = t.agents.map((a) => `${a.agentId}: food=${a.foodEaten} ${a.survived ? 'alive' : 'exhausted'}`).join('  ');
-  console.log(`trial ${String(t.trial).padStart(3)}  ${line}`);
+  const line = t.agents
+    .map((a) => `${a.agentId}: targets=${a.foodEaten} ${a.survived ? 'alive' : 'exhausted'}`)
+    .join('  ');
+  console.log(`trial ${String(t.trial).padStart(3)}  ${line}  fp=${t.fingerprint}`);
 });
 console.log(`\ndone in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 console.table(
   result.summary.map((s) => ({
     agent: s.agentId,
-    'food (1st half)': s.meanFoodFirstHalf.toFixed(2),
-    'food (2nd half)': s.meanFoodSecondHalf.toFixed(2),
-    'first food (s)': s.meanTimeToFirstFood?.toFixed(1) ?? '-',
+    'targets (1st half)': s.meanFoodFirstHalf.toFixed(2),
+    'targets (2nd half)': s.meanFoodSecondHalf.toFixed(2),
+    'first target (s)': s.meanTimeToFirstFood?.toFixed(1) ?? '-',
     survival: `${(s.survivalRate * 100).toFixed(0)}%`,
   })),
 );
 
-const dir = arg('out', 'results');
+const dir = arg('out') ?? 'results';
 mkdirSync(dir, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const base = join(dir, `${stamp}_${cfg.scenarioId}_${cfg.mode}`);
+const base = join(dir, `${stamp}_${cfg.scenarioId}_${cfg.species}_${cfg.mode}`);
 writeFileSync(`${base}.json`, JSON.stringify(result, null, 2));
 writeFileSync(`${base}.csv`, toCSV(result));
 console.log(`saved ${base}.json / .csv`);
