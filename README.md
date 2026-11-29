@@ -7,7 +7,8 @@
 
 ## 使う人へ (インストール不要)
 
-1. 配布用 ZIP をダウンロードする (取得方法は [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md))
+1. 安定版の ZIP をダウンロードする: [Releases](https://github.com/shusuke1212/CHIMERA/releases/latest)
+   (開発途中の確認用は [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md))
 2. ZIP を右クリック →「すべて展開」
 3. 展開したフォルダの **`CHIMERA.html` をダブルクリック** (Chrome または Edge で開く)
 
