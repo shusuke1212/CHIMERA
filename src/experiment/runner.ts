@@ -3,9 +3,11 @@ import { MIND_MODES, type MindMode } from '../mind/brain';
 import { QLearner, type LearnerSnapshot } from '../mind/learner';
 import type { LongTermSnapshot } from '../mind/memory';
 import { Simulation, type MindStore, type TrialMetrics } from '../sim/simulation';
+import { APP_VERSION, BUILD_INFO, type BuildInfo } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
 
-export const CHIMERA_VERSION = '0.1.0';
+/** 保存ファイルの形式バージョン (アプリのバージョンと同じ値を書く。読込時は参照しない) */
+export const CHIMERA_VERSION = APP_VERSION;
 
 /**
  * 実験条件。保存すると「同じ初期条件・同じ乱数シード」を後から再現できる。
@@ -33,7 +35,58 @@ export const DEFAULT_CONFIG: ExperimentConfig = {
   persistLongTerm: false,
 };
 
-export type TrialRecord = TrialMetrics & { trial: number };
+export type TrialRecord = TrialMetrics & {
+  trial: number;
+  /** 試行を記録した日時 (ISO 8601)。v0.1.1 で追加。画面から実行した場合のみ */
+  recordedAt?: string;
+};
+
+/**
+ * 実験の記録情報 (v0.1.1 で追加)。古いファイルには無いので、読込側では必ず任意項目として扱う。
+ * 実験条件の全体 (施設定義を含む) は config にある。ここの seed / conditions は確認しやすさのための要約。
+ */
+export interface ExperimentMeta {
+  app: BuildInfo;
+  /** 実験 (この結果のまとまり) を開始した日時 */
+  startedAt: string | null;
+  /** ファイルに保存した日時 */
+  savedAt: string | null;
+  /** 基本の乱数シード (各試行のシードは trials[].seed) */
+  seed: number;
+  /** 実験条件の要約 */
+  conditions: {
+    scenarioId: string;
+    scenarioName: string;
+    species: string;
+    learning: boolean;
+    mode: string;
+    smell: boolean;
+  };
+}
+
+/** 日時はシミュレーションの外 (画面側) から渡す。シミュレーション内では時計を使わない */
+export interface MetaTimes {
+  startedAt?: string | null;
+  savedAt?: string | null;
+}
+
+export function buildMeta(cfg: ExperimentConfig, times: MetaTimes = {}): ExperimentMeta {
+  const scenario = resolveScenario(cfg);
+  return {
+    app: { ...BUILD_INFO },
+    startedAt: times.startedAt ?? null,
+    savedAt: times.savedAt ?? null,
+    seed: cfg.seed,
+    conditions: {
+      scenarioId: cfg.scenarioId,
+      scenarioName: scenario.name,
+      species: cfg.species,
+      learning: cfg.mode !== 'rule-only',
+      mode: cfg.mode,
+      smell: cfg.smell,
+    },
+  };
+}
 
 export interface ExperimentResult {
   kind: 'chimera-experiment';
@@ -42,12 +95,16 @@ export interface ExperimentResult {
   trials: TrialRecord[];
   summary: AgentSummary[];
   minds: Record<string, { learner: LearnerSnapshot; longTerm?: LongTermSnapshot }>;
+  /** v0.1.1 で追加 */
+  meta?: ExperimentMeta;
 }
 
 export interface ConditionsFile {
   kind: 'chimera-conditions';
   version: string;
   config: ExperimentConfig;
+  /** v0.1.1 で追加 */
+  meta?: ExperimentMeta;
 }
 
 export interface AgentSummary {
@@ -109,7 +166,12 @@ export function verifyReproducibility(cfg: ExperimentConfig, trial = 0): { ok: b
   return { ok: a === b, a, b };
 }
 
-export function buildResult(cfg: ExperimentConfig, trials: TrialRecord[], minds: Map<string, MindStore>): ExperimentResult {
+export function buildResult(
+  cfg: ExperimentConfig,
+  trials: TrialRecord[],
+  minds: Map<string, MindStore>,
+  times: MetaTimes = {},
+): ExperimentResult {
   return {
     kind: 'chimera-experiment',
     version: CHIMERA_VERSION,
@@ -117,11 +179,12 @@ export function buildResult(cfg: ExperimentConfig, trials: TrialRecord[], minds:
     trials,
     summary: summarize(trials),
     minds: Object.fromEntries([...minds].map(([id, m]) => [id, { learner: m.learner.toJSON(), longTerm: m.longTerm }])),
+    meta: buildMeta(cfg, times),
   };
 }
 
-export function conditionsFile(cfg: ExperimentConfig): ConditionsFile {
-  return { kind: 'chimera-conditions', version: CHIMERA_VERSION, config: withEmbeddedScenario(cfg) };
+export function conditionsFile(cfg: ExperimentConfig, times: MetaTimes = {}): ConditionsFile {
+  return { kind: 'chimera-conditions', version: CHIMERA_VERSION, config: withEmbeddedScenario(cfg), meta: buildMeta(cfg, times) };
 }
 
 /** 条件ファイル・実験データファイルのどちらでも読み込める */
@@ -166,13 +229,17 @@ export function toCSV(result: ExperimentResult): string {
   const head = [
     'trial', 'seed', 'scenario', 'mode', 'agent', 'species', 'targets_reached', 'time_to_first_target',
     'distance', 'coverage', 'final_energy', 'survived', 'survival_time', 'fingerprint',
+    // v0.1.1 で末尾に追加 (既存の列の位置は変えない)
+    'recorded_at', 'app_version', 'git_commit',
   ];
+  const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
     t.agents.map((a) =>
       [
         t.trial, t.seed, t.scenarioId, t.mode, a.agentId, a.species, a.foodEaten,
         a.timeToFirstFood?.toFixed(2) ?? '', a.distance.toFixed(2), a.coverage.toFixed(4),
         a.finalEnergy.toFixed(2), a.survived ? 1 : 0, a.survivalTime.toFixed(2), t.fingerprint,
+        t.recordedAt ?? '', app?.version ?? '', app?.commit ?? '',
       ].join(','),
     ),
   );

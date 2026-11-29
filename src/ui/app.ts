@@ -2,6 +2,7 @@ import type { Agent } from '../agent/agent';
 import type { Species } from '../core/types';
 import {
   DEFAULT_CONFIG,
+  buildMeta,
   buildResult,
   conditionsFile,
   createSimulation,
@@ -13,6 +14,7 @@ import {
   type ExperimentConfig,
   type TrialRecord,
 } from '../experiment/runner';
+import { BUILD_INFO, shortCommit } from '../experiment/buildInfo';
 import { SCENARIOS } from '../experiment/scenarios';
 import { OPTION_IDS, OPTION_LABELS } from '../mind/options';
 import { SceneView, type Layers } from '../render/sceneView';
@@ -25,6 +27,8 @@ const SPEEDS = [0.5, 1, 2, 5, 10];
 const PANEL_REFRESH_MS = 150;
 const deg = (r: number) => `${((r * 180) / Math.PI).toFixed(0)}°`;
 const xz = (p: { x: number; z: number }) => `(${p.x.toFixed(1)}, ${p.z.toFixed(1)})`;
+/** 実験日時の記録用 (画面側でのみ時計を使う。シミュレーションには渡さない) */
+const nowIso = () => new Date().toISOString();
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text = '') => {
   const e = document.createElement(tag);
@@ -70,6 +74,8 @@ export class LabApp {
   private minds = new Map<string, MindStore>();
   private results: TrialRecord[] = [];
   private trial = 0;
+  /** この実験 (結果のまとまり) を開始した日時。最初の試行を始めたときに記録 */
+  private startedAt: string | null = null;
   private sim!: Simulation;
   private view: SceneView;
   private state: RunState = 'stopped';
@@ -126,6 +132,7 @@ export class LabApp {
 
   private start(): void {
     if (this.sim.done) this.resetTrial();
+    this.startedAt ??= nowIso();
     this.state = 'running';
     this.refreshPanel();
   }
@@ -139,7 +146,7 @@ export class LabApp {
   /** 試行を終了して結果を記録する。次の「開始」は次の試行番号から始まる。 */
   private stop(): void {
     if (this.sim.time > 0) {
-      this.results.push({ trial: this.trial, ...this.sim.finalize() });
+      this.results.push({ trial: this.trial, ...this.sim.finalize(), recordedAt: nowIso() });
       this.trial++;
       this.renderResults();
     }
@@ -152,6 +159,7 @@ export class LabApp {
       this.minds.clear();
       this.results = [];
       this.trial = 0;
+      this.startedAt = null;
     }
     this.syncControls();
     this.renderResults();
@@ -162,9 +170,10 @@ export class LabApp {
     if (this.busy) return;
     this.busy = true;
     this.state = 'stopped';
+    this.startedAt ??= nowIso();
     for (let i = 0; i < n; i++) {
       this.ui.info.textContent = `一括実行中… ${i + 1}/${n}`;
-      this.results.push(runTrial(this.cfg, this.trial++, this.minds));
+      this.results.push({ ...runTrial(this.cfg, this.trial++, this.minds), recordedAt: nowIso() });
       await new Promise((r) => setTimeout(r, 0));
     }
     this.ui.info.textContent = `${n} 試行を描画なしで実行しました`;
@@ -221,7 +230,8 @@ export class LabApp {
       return c;
     };
 
-    p.append(el('h1', {}, 'CHIMERA LAB'), el('div', { class: 'sub' }, 'v0.1 — 仮想動物の知覚・探索 観察施設'));
+    const build = `v${BUILD_INFO.version} (${shortCommit(BUILD_INFO.commit)})`;
+    p.append(el('h1', {}, 'CHIMERA LAB'), el('div', { class: 'sub' }, `${build} — 仮想動物の知覚・探索 観察施設`));
 
     // 実験条件
     p.append(el('h2', {}, '実験条件'));
@@ -532,13 +542,15 @@ export class LabApp {
     let body: string;
     let name: string;
     const tag = `${this.cfg.scenarioId}_${this.cfg.species}_seed${this.cfg.seed}`;
+    const times = { startedAt: this.startedAt, savedAt: nowIso() };
     if (kind === 'conditions') {
-      body = JSON.stringify(conditionsFile(this.cfg), null, 2);
+      body = JSON.stringify(conditionsFile(this.cfg, times), null, 2);
       name = `chimera_conditions_${tag}.json`;
     } else if (kind === 'log') {
       body = JSON.stringify(
         {
           kind: 'chimera-trial-log',
+          meta: buildMeta(this.cfg, times),
           config: conditionsFile(this.cfg).config,
           trial: this.trial,
           seed: this.sim.opts.seed,
@@ -552,7 +564,7 @@ export class LabApp {
       );
       name = `chimera_log_${tag}_trial${this.trial}.json`;
     } else {
-      const result = buildResult(this.cfg, this.results, this.minds);
+      const result = buildResult(this.cfg, this.results, this.minds, times);
       body = kind === 'data' ? JSON.stringify(result, null, 2) : toCSV(result);
       name = `chimera_data_${tag}_${this.results.length}trials.${kind === 'data' ? 'json' : 'csv'}`;
     }
@@ -575,6 +587,7 @@ export class LabApp {
         this.results = result.trials;
         this.trial = result.trials.length;
         this.applyConfig(config, true);
+        this.startedAt = result.meta?.startedAt ?? null;
         this.ui.info.textContent = `実験データを読み込みました (${result.trials.length} 試行・学習状態を復元)`;
       } else {
         this.applyConfig(config);

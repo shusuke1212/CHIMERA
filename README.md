@@ -3,24 +3,17 @@
 ブラウザで動く、3D 仮想動物の知能トレーニング環境。
 仮想動物が **自分の知覚情報からターゲットを発見し、記憶・推測・行動選択によって探索する仕組み** を研究するための実験施設と観察基盤。
 
-現在は **v0.1 (初回実装)**。実験施設と観察基盤を優先し、実験体は 1 体 (サル型 / ネコ型を切替)、学習は既定で OFF。
+現在は **v0.1.1**。実験体は 1 体 (サル型 / ネコ型を切替)、学習は既定で OFF。
 
-- TypeScript / Vite / Three.js
-- 完全ローカル実行。外部 AI API・クラウドサービスへの実行時依存なし
-- 対象環境: Windows PC の Chrome / Edge
+## 使う人へ (インストール不要)
 
-## Windows でのセットアップ
+1. 配布用 ZIP をダウンロードする (取得方法は [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md))
+2. ZIP を右クリック →「すべて展開」
+3. 展開したフォルダの **`CHIMERA.html` をダブルクリック** (Chrome または Edge で開く)
 
-1. [Node.js](https://nodejs.org/) の LTS 版 (v20 以上、推奨 v22) をインストール
-2. このリポジトリを取得し、フォルダで PowerShell かコマンドプロンプトを開く
-3. 次を実行
-
-```powershell
-npm install
-npm run dev
-```
-
-4. 表示された `http://localhost:5173/` を Chrome または Edge で開く
+- npm・Node.js・Vite は不要。インターネット接続も不要で、実験中に外部と通信しない
+- Windows のセキュリティ設定の変更は不要
+- 直接開けない環境では、同梱の予備サーバーを使う (`node serve.mjs`。通常は不要)
 
 ## 画面の使い方
 
@@ -32,8 +25,9 @@ npm run dev
 | ↺ リセット | 同じ初期条件で t=0 に戻す (記録しない) |
 | 速度 | 0.5× 〜 10× |
 | 再現性を確認 | 同じ条件で 2 回実行し、指紋 (全ステップの状態のハッシュ) が一致するか確かめる |
+| 10試行を一括実行 | 描画なしで試行を重ねる |
 | 条件を保存 / 読込 | 施設配置・初期位置・乱数シード・実験体・学習 ON/OFF を JSON で保存・復元 |
-| 実験データ保存 | 全試行の結果と学習状態を JSON で保存 (読込で復元可) |
+| 実験データ保存 | 全試行の結果と学習状態を JSON で保存 (読込で復元可)。バージョン・コミット ID・実験日時・シード・条件も記録 |
 | カメラ | 左ドラッグ: 回転 / 右ドラッグ: 移動 / ホイール: ズーム |
 
 3D 表示では **真の世界** と **動物の認識** を色で区別する。
@@ -43,24 +37,26 @@ npm run dev
 - 黄の輪: 最後に確認した位置 (動物の記憶)
 - 桃の輪: 現在の移動目標
 
-右のパネルも「動物の認識」と「真の世界情報 (デバッグ用)」に分かれている。
+## 開発する人へ
 
-## コマンド
+開発環境 (npm・Vite・テスト) と利用環境は分かれている。ビルドは GitHub Actions で行い、利用者は成果物の `CHIMERA.html` だけを使う。
+開発は Node.js が自由に動く環境 (Claude Code のクラウド環境・CI など) で行う。
 
-```powershell
+```bash
+npm install
 npm run dev          # 開発サーバー
 npm run typecheck    # 型チェック
 npm test             # 単体テスト
-npm run build        # 本番ビルド (dist/)
-npm run e2e          # ブラウザ操作の自動確認 (--browser chrome / msedge で実ブラウザ)
-npm run experiment -- --scenario open-field --species monkey --trials 10 --seed 1
-npm run experiment -- --verify                       # 再現性の確認のみ
-npm run experiment -- --conditions saved.json        # 保存した条件で再実行
+npm run build        # dist/CHIMERA.html (単一ファイル) を作る
+npm run package      # release/CHIMERA-v<版>-<コミット>/ に配布フォルダを作る
+npm run e2e -- --file release/<フォルダ>/CHIMERA.html   # 配布物を直接開いて自動確認
+npm run experiment -- --verify                       # 再現性の確認 (ヘッドレス)
 ```
 
 ## ドキュメント
 
+- [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) — 配布物の作り方・取得方法・技術的な制約
+- [docs/MANUAL_TEST.md](docs/MANUAL_TEST.md) — Windows / Chrome / Edge での手動確認手順
 - [docs/SPEC_v0.1.md](docs/SPEC_v0.1.md) — 初回実装の範囲・未実装・既知の問題
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — モジュール構成とデータの流れ
-- [docs/MANUAL_TEST.md](docs/MANUAL_TEST.md) — Windows / Chrome / Edge での手動確認手順
 - [CLAUDE.md](CLAUDE.md) — 実装担当 (Claude Code) 向けの作業規約

@@ -1,0 +1,253 @@
+{
+ "kind": "chimera-experiment",
+ "version": "0.1.0",
+ "config": {
+  "scenarioId": "open-field",
+  "species": "monkey",
+  "mode": "rule-only",
+  "smell": false,
+  "trials": 2,
+  "seed": 1,
+  "persistLongTerm": false,
+  "scenario": {
+   "id": "open-field",
+   "name": "オープンフィールド",
+   "purpose": "基本の施設。障害物の間に置かれたターゲットを、視覚で発見して近づけるか。ターゲットは取ると別の場所に再出現する。",
+   "duration": 180,
+   "world": {
+    "width": 30,
+    "depth": 30,
+    "obstacles": [
+     {
+      "minX": -7.5,
+      "maxX": -4.5,
+      "minZ": -7.5,
+      "maxZ": -4.5,
+      "height": 1.5
+     },
+     {
+      "minX": 6,
+      "maxX": 8,
+      "minZ": -6.5,
+      "maxZ": -1.5,
+      "height": 1.5
+     },
+     {
+      "minX": -7.5,
+      "maxX": -2.5,
+      "minZ": 6,
+      "maxZ": 8,
+      "height": 1.5
+     },
+     {
+      "minX": 4.75,
+      "maxX": 7.25,
+      "minZ": 6.75,
+      "maxZ": 9.25,
+      "height": 1.5
+     }
+    ],
+    "landmarks": [
+     {
+      "id": 0,
+      "pos": {
+       "x": -14,
+       "z": -14
+      },
+      "color": 15158332
+     },
+     {
+      "id": 1,
+      "pos": {
+       "x": 14,
+       "z": -14
+      },
+      "color": 3447003
+     },
+     {
+      "id": 2,
+      "pos": {
+       "x": 14,
+       "z": 14
+      },
+      "color": 15844367
+     },
+     {
+      "id": 3,
+      "pos": {
+       "x": -14,
+       "z": 14
+      },
+      "color": 10181046
+     }
+    ],
+    "food": {
+     "count": 6,
+     "energy": 25,
+     "respawnDelay": 8
+    }
+   },
+   "spawn": {
+    "pos": {
+     "x": 0,
+     "z": 0
+    },
+    "heading": 0
+   }
+  }
+ },
+ "trials": [
+  {
+   "trial": 0,
+   "scenarioId": "open-field",
+   "mode": "rule-only",
+   "seed": 1000003,
+   "duration": 180.00000000000668,
+   "fingerprint": "ea9430bf-3600",
+   "agents": [
+    {
+     "agentId": "monkey-0",
+     "species": "monkey",
+     "foodEaten": 12,
+     "timeToFirstFood": 6.199999999999986,
+     "distance": 92.83427438369493,
+     "coverage": 0.11777777777777777,
+     "finalEnergy": 95.92794628107377,
+     "survived": true,
+     "survivalTime": 180.00000000000668,
+     "optionCounts": {
+      "eat_visible": 7,
+      "recall_food": 0,
+      "forage_site": 0,
+      "follow_scent": 0,
+      "explore": 5,
+      "scan": 0,
+      "rest": 50
+     },
+     "learnerStates": 4,
+     "learnerUpdates": 0
+    }
+   ]
+  },
+  {
+   "trial": 1,
+   "scenarioId": "open-field",
+   "mode": "rule-only",
+   "seed": 1007922,
+   "duration": 180.00000000000668,
+   "fingerprint": "920ff1b3-3600",
+   "agents": [
+    {
+     "agentId": "monkey-0",
+     "species": "monkey",
+     "foodEaten": 12,
+     "timeToFirstFood": 5.249999999999989,
+     "distance": 122.77374649022764,
+     "coverage": 0.15777777777777777,
+     "finalEnergy": 96.38837041158364,
+     "survived": true,
+     "survivalTime": 180.00000000000668,
+     "optionCounts": {
+      "eat_visible": 8,
+      "recall_food": 0,
+      "forage_site": 0,
+      "follow_scent": 0,
+      "explore": 11,
+      "scan": 0,
+      "rest": 26
+     },
+     "learnerStates": 7,
+     "learnerUpdates": 0
+    }
+   ]
+  }
+ ],
+ "summary": [
+  {
+   "agentId": "monkey-0",
+   "species": "monkey",
+   "meanFoodFirstHalf": 12,
+   "meanFoodSecondHalf": 12,
+   "meanTimeToFirstFood": 5.724999999999987,
+   "survivalRate": 1
+  }
+ ],
+ "minds": {
+  "monkey-0": {
+   "learner": {
+    "nActions": 7,
+    "params": {
+     "alpha": 0.15,
+     "gamma": 0.9,
+     "epsilon": 0.1
+    },
+    "updates": 0,
+    "q": {
+     "e2|v0|m0|s0|k0": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "e1|v1|m1|s0|k0": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "e2|v1|m1|s0|k1": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "e2|v0|m0|s0|k1": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "e1|v0|m0|s0|k1": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "e1|v1|m1|s0|k1": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "e2|v0|m1|s0|k1": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    }
+   }
+  }
+ }
+}

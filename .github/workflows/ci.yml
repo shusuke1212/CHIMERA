@@ -4,8 +4,12 @@ on:
   push:
   pull_request:
 
+env:
+  # 成果物に記録するコミット ID (PR では PR の先頭コミット)
+  CHIMERA_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
-  # 型チェック・単体テスト・ビルド・ヘッドレス実験 (Linux と Windows)
+  # 型チェック・単体テスト・ビルド・再現性確認 (Linux と Windows)
   check:
     strategy:
       fail-fast: false
@@ -25,8 +29,31 @@ jobs:
       - name: Reproducibility check
         run: npm run experiment -- --verify
 
-  # Windows 上の Chrome と Edge で実際に画面を操作する
+  # 配布物を作る: CHIMERA.html 単体 + README.txt / VERSION.txt / serve.mjs
+  # artifact は開発途中の動作確認用 (Actions の画面から ZIP でダウンロードできる)
+  package:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.pkg.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - id: pkg
+        run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: ${{ steps.pkg.outputs.dir }}
+          if-no-files-found: error
+
+  # 配布物そのものを Windows 上の Chrome / Edge で開いて確認する
   browser-windows:
+    needs: package
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -39,7 +66,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run e2e -- --browser ${{ matrix.browser }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.package.outputs.name }}
+          path: dist-package
+      - name: Direct launch (file://, same as double-click)
+        run: npm run e2e -- --browser ${{ matrix.browser }} --file dist-package/CHIMERA.html
+      - name: Backup local server (node serve.mjs)
+        run: npm run e2e -- --browser ${{ matrix.browser }} --serve dist-package
       - uses: actions/upload-artifact@v4
         if: always()
         with:

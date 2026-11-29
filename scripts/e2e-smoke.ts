@@ -1,13 +1,17 @@
 /**
  * ブラウザでの動作確認 (完了条件のスモークテスト)。
- *   npm run e2e                      … Playwright の Chromium
- *   npm run e2e -- --browser chrome  … インストール済みの Google Chrome
- *   npm run e2e -- --browser msedge  … インストール済みの Microsoft Edge
- * 開発サーバーを起動し、実際に画面を操作して確認する。スクリーンショットは e2e-output/ に保存。
+ *   npm run e2e                                   … 開発サーバー + Playwright の Chromium
+ *   npm run e2e -- --browser chrome               … インストール済みの Google Chrome
+ *   npm run e2e -- --browser msedge               … インストール済みの Microsoft Edge
+ *   npm run e2e -- --file release/X/CHIMERA.html  … 配布物の HTML を file:// で直接開く (ダブルクリック起動と同じ)
+ *   npm run e2e -- --serve release/X              … 配布物の予備サーバー (serve.mjs) 経由で開く
+ * 実際に画面を操作して確認する。スクリーンショットは e2e-output/ に保存。
  */
-import { mkdirSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { chromium, type Page } from 'playwright';
-import { createServer } from 'vite';
 
 type Snap = {
   state: string;
@@ -22,9 +26,15 @@ type Snap = {
   info: string;
 };
 
-const i = process.argv.indexOf('--browser');
-const channel = i >= 0 ? process.argv[i + 1] : undefined;
-const label = channel ?? 'chromium';
+const opt = (name: string) => {
+  const k = process.argv.indexOf(`--${name}`);
+  return k >= 0 ? process.argv[k + 1] : undefined;
+};
+const channel = opt('browser');
+const filePath = opt('file');
+const serveDir = opt('serve');
+const mode = filePath ? 'file' : serveDir ? 'serve' : 'dev';
+const label = `${channel ?? 'chromium'}-${mode}`;
 const outDir = 'e2e-output';
 mkdirSync(outDir, { recursive: true });
 
@@ -36,18 +46,49 @@ const check = (name: string, ok: boolean, detail = '') => {
 const snap = (page: Page) => page.evaluate(() => (window as unknown as { chimera: { debugSnapshot(): Snap } }).chimera.debugSnapshot());
 const click = (page: Page, text: string) => page.getByRole('button', { name: text, exact: true }).click();
 
-const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: 'error' });
-await server.listen();
-const url = server.resolvedUrls?.local[0] ?? 'http://localhost:5199/';
+/** 起動方法ごとにページの URL を用意する */
+async function openTarget(): Promise<{ url: string; close: () => Promise<void> }> {
+  if (filePath) return { url: pathToFileURL(resolve(filePath)).href, close: async () => {} };
+  if (serveDir) {
+    const proc: ChildProcess = spawn(process.execPath, ['serve.mjs', '18765'], { cwd: resolve(serveDir) });
+    const url = await new Promise<string>((ok, ng) => {
+      const t = setTimeout(() => ng(new Error('serve.mjs did not start')), 10000);
+      proc.stdout!.on('data', (d: Buffer) => {
+        const m = /http:\/\/127\.0\.0\.1:\d+\//.exec(d.toString());
+        if (m) {
+          clearTimeout(t);
+          ok(m[0]);
+        }
+      });
+    });
+    return { url, close: async () => void proc.kill() };
+  }
+  const { createServer } = await import('vite');
+  const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: 'error' });
+  await server.listen();
+  return { url: server.resolvedUrls?.local[0] ?? 'http://localhost:5199/', close: () => server.close() };
+}
+
+const target = await openTarget();
+const url = target.url;
 const browser = await chromium.launch({ channel: channel === 'chromium' ? undefined : channel });
 console.log(`browser: ${label} ${browser.version()}  url: ${url}`);
 
 try {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, acceptDownloads: true });
   const errors: string[] = [];
+  const external: string[] = [];
+  const origin = mode === 'dev' ? new URL(url).origin : mode === 'serve' ? new URL(url).origin : null;
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   page.on('response', (r) => r.status() >= 400 && errors.push(`HTTP ${r.status()} ${r.url()}`));
+  // 外部通信の監視: 許すのは file:/data:/blob: と、サーバー方式なら自分自身だけ
+  page.on('request', (r) => {
+    const u = r.url();
+    if (/^(file|data|blob):/.test(u)) return;
+    if (origin && u.startsWith(origin)) return;
+    external.push(u);
+  });
   await page.goto(url);
   await page.waitForFunction(() => 'chimera' in window, null, { timeout: 20000 });
   await page.waitForTimeout(500);
@@ -109,10 +150,42 @@ try {
   const rp = await snap(page);
   check('再現性の確認が一致する', rp.info.startsWith('✓'), rp.info);
 
+  // 8. 実験データの保存 (ビルド情報・実験日時・シード・条件) と読込
+  await click(page, '■ 停止');
+  const [dl] = await Promise.all([page.waitForEvent('download'), click(page, '実験データ保存 (JSON)')]);
+  const saved = JSON.parse(readFileSync((await dl.path())!, 'utf8'));
+  const meta = saved.meta ?? {};
+  const metaOk =
+    saved.kind === 'chimera-experiment' &&
+    typeof meta.app?.version === 'string' &&
+    typeof meta.app?.commit === 'string' &&
+    typeof meta.startedAt === 'string' &&
+    typeof meta.savedAt === 'string' &&
+    typeof meta.seed === 'number' &&
+    typeof meta.conditions?.scenarioId === 'string' &&
+    saved.trials.length >= 1 &&
+    typeof saved.trials[0].recordedAt === 'string';
+  check(
+    '実験データにバージョン・コミット・日時・シード・条件が記録される',
+    metaOk,
+    `v${meta.app?.version} ${String(meta.app?.commit).slice(0, 7)} seed=${meta.seed} ${meta.conditions?.scenarioId} 試行${saved.trials.length}件`,
+  );
+  await page.locator('input[type=file]').setInputFiles((await dl.path())!);
+  await page.waitForTimeout(300);
+  const ld = await snap(page);
+  check('保存した実験データを読み込める', ld.info.startsWith('実験データを読み込みました') && ld.results === saved.trials.length, ld.info);
+
+  if (mode !== 'dev') {
+    const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
+    check('外部通信を禁止する CSP が設定されている', /connect-src 'none'/.test(csp) && /default-src 'none'/.test(csp));
+    const externalRefs = await page.evaluate(() => document.querySelectorAll('script[src], link[rel=stylesheet]').length);
+    check('JS・CSS を外部ファイルから読み込んでいない', externalRefs === 0, `${externalRefs} 件`);
+  }
+  check('外部への通信が発生しない', external.length === 0, external.slice(0, 3).join(' | '));
   check('コンソールエラーがない', errors.length === 0, errors.join(' | '));
 } finally {
   await browser.close();
-  await server.close();
+  await target.close();
 }
 
 const failed = checks.filter((c) => !c.ok);

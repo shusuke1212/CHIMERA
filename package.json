@@ -1,6 +1,6 @@
 {
   "name": "chimera",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "CHIMERA: 3D browser lab for studying perception, memory, exploration and action selection in simulated animals",
   "type": "module",
@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "experiment": "tsx scripts/run-experiment.ts",
-    "e2e": "tsx scripts/e2e-smoke.ts"
+    "e2e": "tsx scripts/e2e-smoke.ts",
+    "package": "node scripts/package-dist.mjs"
   },
   "dependencies": {
     "three": "0.170.0"
