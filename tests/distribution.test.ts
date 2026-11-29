@@ -47,7 +47,10 @@ describe('build info and experiment metadata', () => {
       'trial', 'seed', 'scenario', 'mode', 'agent', 'species', 'targets_reached', 'time_to_first_target',
       'distance', 'coverage', 'final_energy', 'survived', 'survival_time', 'fingerprint',
     ]);
-    expect(cols.slice(14)).toEqual(['recorded_at', 'app_version', 'git_commit']);
+    expect(cols.slice(14, 17)).toEqual(['recorded_at', 'app_version', 'git_commit']);
+    // v0.2.0 で末尾に追加
+    expect(cols[17]).toBe('mind_model');
+    expect(cols.at(-1)).toBe('mean_curiosity');
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });
 });
@@ -66,7 +69,10 @@ describe('compatibility with v0.1.0 files', () => {
   });
 
   it('writes CSV for old data without failing', () => {
-    expect(toCSV(old).split('\n')[1].endsWith(',,,')).toBe(true);
+    const row = toCSV(old).split('\n')[1].split(',');
+    const head = toCSV(old).split('\n')[0].split(',');
+    expect(row).toHaveLength(head.length);
+    expect(row.slice(14).every((x) => x === '')).toBe(true);
   });
 });
 

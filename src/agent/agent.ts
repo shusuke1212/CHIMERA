@@ -3,9 +3,11 @@ import type { Rng } from '../core/rng';
 import type { Species, Vec2 } from '../core/types';
 import { Body } from '../body/body';
 import { Brain, type MindMode } from '../mind/brain';
+import { DriveBrain } from '../mind/driveBrain';
+import type { Mind, MindModel } from '../mind/mind';
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
-import type { OptionId } from '../mind/options';
+import { OPTION_IDS, type OptionId } from '../mind/options';
 import { inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
 import type { SpeciesProfile } from '../species/profiles';
 import type { World } from '../world/world';
@@ -25,7 +27,17 @@ export type AgentEvent =
   | { type: 'exhausted'; agentId: string; pos: Vec2 }
   | { type: 'seen'; agentId: string; targetId: string; pos: Vec2 }
   | { type: 'lost'; agentId: string; targetId: string; pos: Vec2 }
-  | { type: 'action'; agentId: string; action: OptionId; stateKey: string; forced: boolean; explored: boolean }
+  | {
+      type: 'action';
+      agentId: string;
+      action: OptionId;
+      stateKey: string;
+      forced: boolean;
+      explored: boolean;
+      /** v0.2 の知能のみ: 主な動機と選択理由 */
+      motive?: string;
+      reason?: string;
+    }
   | { type: 'memory'; agentId: string; kind: EpisodeType; pos: Vec2 };
 
 const EAT_REACH = 0.4;
@@ -38,7 +50,7 @@ const REWARD_SCALE = 10;
  */
 export class Agent {
   readonly body: Body;
-  readonly brain: Brain;
+  readonly brain: Mind;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -47,6 +59,8 @@ export class Agent {
   private seenTargets = new Map<string, Vec2>();
   private lastDecisionTime = -1;
   private episodeCount = 0;
+  /** 行動ごとの累積時間 (秒)。観察・比較用で、シミュレーションの状態には影響しない */
+  readonly timeByOption = Object.fromEntries(OPTION_IDS.map((id) => [id, 0])) as Record<OptionId, number>;
 
   constructor(
     readonly id: string,
@@ -56,10 +70,14 @@ export class Agent {
     mode: MindMode,
     learner: QLearner,
     world: World,
+    readonly mindModel: MindModel = 'v0.1',
   ) {
     this.body = new Body(profile.body, pos, heading);
-    this.brain = new Brain(profile, mode, learner, world.cfg);
     this.energy = profile.physiology.startEnergy;
+    this.brain =
+      mindModel === 'drives'
+        ? new DriveBrain(profile, learner, world.cfg, this.energy / profile.physiology.maxEnergy)
+        : new Brain(profile, mode, learner, world.cfg);
   }
 
   get species(): Species {
@@ -96,6 +114,8 @@ export class Agent {
       rng,
     });
     this.emitObservations(percept, emit);
+    const cur = this.brain.current?.id;
+    if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
     this.body.step(dt, world);
 
@@ -142,7 +162,8 @@ export class Agent {
     const d = this.brain.lastDecision;
     if (d && d.time !== this.lastDecisionTime) {
       this.lastDecisionTime = d.time;
-      emit({ type: 'action', agentId: this.id, action: d.chosen, stateKey: d.stateKey, forced: d.forced, explored: d.explored });
+      const extra = d.reason !== undefined ? { motive: d.motive, reason: d.reason } : {};
+      emit({ type: 'action', agentId: this.id, action: d.chosen, stateKey: d.stateKey, forced: d.forced, explored: d.explored, ...extra });
     }
     const mem = this.brain.memory;
     const fresh = mem.episodeTotal - this.episodeCount;

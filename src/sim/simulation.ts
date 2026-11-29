@@ -3,8 +3,11 @@ import { Rng } from '../core/rng';
 import type { Species } from '../core/types';
 import { Brain, type MindMode } from '../mind/brain';
 import type { QLearner } from '../mind/learner';
+import { DriveBrain } from '../mind/driveBrain';
+import type { DriveLevels } from '../mind/drives';
 import type { LongTermSnapshot } from '../mind/memory';
-import type { OptionId } from '../mind/options';
+import type { MindModel } from '../mind/mind';
+import { OPTION_IDS, type OptionId } from '../mind/options';
 import { PROFILES } from '../species/profiles';
 import type { Scenario } from '../experiment/scenarios';
 import { World } from '../world/world';
@@ -20,6 +23,8 @@ export interface SimOptions {
   species: Species;
   /** rule-only = 学習 OFF */
   mode: MindMode;
+  /** 知能のモデル (省略時は v0.1) */
+  mindModel?: MindModel;
   /** 嗅覚を使うか (初回範囲では OFF) */
   smell?: boolean;
   /** agentId → 経験。渡すと学習が試行をまたいで蓄積する (中身は破壊的に更新される) */
@@ -46,6 +51,12 @@ export interface AgentTrialMetrics {
   optionCounts: Record<OptionId, number>;
   learnerStates: number;
   learnerUpdates: number;
+  /** v0.2 で追加: 知能のモデル */
+  mindModel?: MindModel;
+  /** v0.2 で追加: 行動ごとの時間の割合 (0〜1) */
+  timeShare?: Record<OptionId, number>;
+  /** v0.2 で追加: 内部状態の時間平均 (v0.2 の知能のみ) */
+  meanDrives?: DriveLevels;
 }
 
 export interface TrialMetrics {
@@ -59,6 +70,11 @@ export interface TrialMetrics {
 }
 
 const MAX_EVENTS = 5000;
+
+function share(t: Record<OptionId, number>): Record<OptionId, number> {
+  const total = OPTION_IDS.reduce((s, id) => s + t[id], 0);
+  return Object.fromEntries(OPTION_IDS.map((id) => [id, total > 0 ? t[id] / total : 0])) as Record<OptionId, number>;
+}
 const TRAJECTORY_INTERVAL = 0.5;
 
 /** 固定刻みで進む決定論的シミュレーション。描画とは独立しており Node でも動く。 */
@@ -86,7 +102,16 @@ export class Simulation {
       store = { learner: Brain.createLearner(profile) };
       opts.minds?.set(id, store);
     }
-    const agent = new Agent(id, profile, { ...scenario.spawn.pos }, scenario.spawn.heading, opts.mode, store.learner, this.world);
+    const agent = new Agent(
+      id,
+      profile,
+      { ...scenario.spawn.pos },
+      scenario.spawn.heading,
+      opts.mode,
+      store.learner,
+      this.world,
+      opts.mindModel ?? 'v0.1',
+    );
     agent.smell = opts.smell ?? false;
     if (opts.persistLongTerm && store.longTerm) agent.brain.memory.importLongTerm(store.longTerm);
     // v0.1 の初回範囲は実験体1体。複数個体は将来の拡張 (Agent 配列のまま保持する)
@@ -155,6 +180,9 @@ export class Simulation {
         optionCounts: { ...a.brain.optionCounts },
         learnerStates: a.brain.learner.q.size,
         learnerUpdates: a.brain.learner.updates,
+        mindModel: a.mindModel,
+        timeShare: share(a.timeByOption),
+        ...(a.brain instanceof DriveBrain && a.brain.meanDrives() ? { meanDrives: a.brain.meanDrives()! } : {}),
       })),
     };
   }

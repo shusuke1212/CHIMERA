@@ -38,10 +38,14 @@ describe('Simulation', () => {
     expect(a).not.toBe(b);
   });
 
-  it.each(SCENARIOS.flatMap((s) => (['monkey', 'cat'] as const).map((sp) => [s.id, sp] as const)))(
-    'keeps the subject inside the arena and out of obstacles (%s, %s)',
-    (id, species) => {
-      const sim = new Simulation(getScenario(id), { seed: 3, species, mode: 'rule-only' });
+  it.each(
+    SCENARIOS.flatMap((s) =>
+      (['monkey', 'cat'] as const).flatMap((sp) => (['v0.1', 'drives'] as const).map((m) => [s.id, sp, m] as const)),
+    ),
+  )(
+    'keeps the subject inside the arena and out of obstacles (%s, %s, %s)',
+    (id, species, mindModel) => {
+      const sim = new Simulation(getScenario(id), { seed: 3, species, mode: 'rule-only', mindModel });
       while (!sim.done) {
         sim.step();
         const a = sim.agents[0];

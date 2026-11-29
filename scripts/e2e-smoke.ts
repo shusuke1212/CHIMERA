@@ -14,6 +14,9 @@ import { pathToFileURL } from 'node:url';
 import { chromium, type Page } from 'playwright';
 
 type Snap = {
+  mindModel: string;
+  drives: { energy: number; hunger: number; fatigue: number; curiosity: number } | null;
+  action: string | null;
   state: string;
   time: number;
   trial: number;
@@ -149,6 +152,29 @@ try {
   await page.waitForTimeout(300);
   const rp = await snap(page);
   check('再現性の確認が一致する', rp.info.startsWith('✓'), rp.info);
+
+  // 7b. v0.2 の知能に切り替え、内部状態と行動候補の評価が観察できる
+  await page.getByLabel('知能').selectOption('drives');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(2500);
+  const v2 = await snap(page);
+  check('v0.2 の知能に切り替えて動く', v2.mindModel === 'drives' && v2.time > 0 && v2.drives !== null, `t=${v2.time.toFixed(1)}s 行動=${v2.action}`);
+  const v2Text = await page.locator('#panel').innerText();
+  check(
+    '内部状態 (エネルギー・空腹度・疲労度・好奇心) が表示される',
+    ['内部状態', 'エネルギー', '空腹度', '疲労度', '好奇心'].every((k) => v2Text.includes(k)),
+  );
+  check('行動候補の評価 (確率・主な動機) が表示される', ['行動候補の評価', '主な動機', '継続'].every((k) => v2Text.includes(k)));
+  await click(page, '■ 停止');
+  await click(page, '旧知能と新知能を比較 (各10試行)');
+  await page.waitForFunction(
+    () => (window as unknown as { chimera: { debugSnapshot(): Snap } }).chimera.debugSnapshot().info.startsWith('比較が終わりました'),
+    null,
+    { timeout: 240000 },
+  );
+  const cmpText = await page.locator('#panel').innerText();
+  check('旧知能と新知能の比較表が表示される', ['v0.1 (基準)', '時間: 見回す', '時間: 休む'].every((k) => cmpText.includes(k)));
+  await page.screenshot({ path: `${outDir}/${label}-3-v02.png` });
 
   // 8. 実験データの保存 (ビルド情報・実験日時・シード・条件) と読込
   await click(page, '■ 停止');

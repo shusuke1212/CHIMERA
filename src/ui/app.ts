@@ -16,9 +16,13 @@ import {
 } from '../experiment/runner';
 import { BUILD_INFO, shortCommit } from '../experiment/buildInfo';
 import { SCENARIOS } from '../experiment/scenarios';
-import { OPTION_IDS, OPTION_LABELS } from '../mind/options';
+import { Brain } from '../mind/brain';
+import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
+import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
+import { MIND_MODELS, MIND_MODEL_LABELS, type MindModel } from '../mind/mind';
+import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
 import { SceneView, type Layers } from '../render/sceneView';
-import type { MindStore, SimEvent, Simulation } from '../sim/simulation';
+import type { AgentTrialMetrics, MindStore, SimEvent, Simulation } from '../sim/simulation';
 import { PROFILES } from '../species/profiles';
 
 type RunState = 'stopped' | 'running' | 'paused';
@@ -51,6 +55,62 @@ function table(head: string[], rows: string[][], empty: string): HTMLElement {
   return t;
 }
 
+/** 内部状態の表示色 (真の世界の橙・認識の水色/黄とは別の色にする) */
+const DRIVE_COLORS: Record<keyof DriveLevels, string> = {
+  energy: '#7ee08a',
+  hunger: '#ff6b6b',
+  fatigue: '#b48cff',
+  curiosity: '#5ab4ff',
+};
+const HISTORY_SECONDS = 120;
+
+/** 内部状態の時系列を描く (外部ライブラリなし) */
+function drawHistory(c: HTMLCanvasElement, h: DriveSample[]): void {
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+  const w = c.width;
+  const ht = c.height;
+  ctx.clearRect(0, 0, w, ht);
+  ctx.strokeStyle = '#2a323b';
+  ctx.lineWidth = 1;
+  for (const y of [0.25, 0.5, 0.75]) {
+    ctx.beginPath();
+    ctx.moveTo(0, ht * y);
+    ctx.lineTo(w, ht * y);
+    ctx.stroke();
+  }
+  if (h.length < 2) return;
+  const tEnd = h[h.length - 1][0];
+  const tStart = Math.max(h[0][0], tEnd - HISTORY_SECONDS);
+  const span = Math.max(1, tEnd - tStart);
+  DRIVE_KEYS.forEach((k, idx) => {
+    ctx.strokeStyle = DRIVE_COLORS[k];
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    let started = false;
+    for (const s of h) {
+      if (s[0] < tStart) continue;
+      const x = ((s[0] - tStart) / span) * (w - 2) + 1;
+      const y = (1 - s[idx + 1]) * (ht - 4) + 2;
+      if (started) ctx.lineTo(x, y);
+      else {
+        ctx.moveTo(x, y);
+        started = true;
+      }
+    }
+    ctx.stroke();
+  });
+}
+
+function saveFile(name: string, body: string, type: string): void {
+  const blob = new Blob([body], { type });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 export function describeEvent(e: SimEvent): string {
   switch (e.type) {
     case 'seen':
@@ -58,6 +118,10 @@ export function describeEvent(e: SimEvent): string {
     case 'lost':
       return `ターゲット ${e.targetId} が視界から外れた 最後の確認位置 ${xz(e.pos)}`;
     case 'action':
+      if (e.motive) {
+        const reason = REASON_LABELS[e.reason as keyof typeof REASON_LABELS] ?? e.reason;
+        return `行動: ${OPTION_LABELS[e.action]} (動機: ${MOTIVE_LABELS[e.motive as Motive] ?? e.motive} / ${reason})`;
+      }
       return `行動: ${OPTION_LABELS[e.action]}${e.forced ? ' (反射)' : ''}${e.explored ? ' (試行錯誤)' : ''}`;
     case 'memory':
       return e.kind === 'food-missing' ? `記憶した位置 ${xz(e.pos)} にターゲットが無かった` : `区域 ${xz(e.pos)} は空だった`;
@@ -87,7 +151,7 @@ export class LabApp {
   private busy = false;
   private lastLoggedEvents = -1;
   private ui!: Record<
-    'purpose' | 'status' | 'perceived' | 'decision' | 'truth' | 'map' | 'results' | 'log' | 'info' | 'overlay',
+    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
     HTMLElement
   > & { start: HTMLButtonElement; pause: HTMLButtonElement; controls: Record<string, HTMLInputElement | HTMLSelectElement> };
 
@@ -115,6 +179,9 @@ export class LabApp {
       events: this.sim.events.length,
       fingerprint: this.sim.fingerprint(),
       info: this.ui.info.textContent ?? '',
+      mindModel: a.mindModel,
+      drives: a.brain instanceof DriveBrain ? a.brain.drives.levels() : null,
+      action: a.brain.current?.id ?? null,
     };
   }
 
@@ -240,6 +307,8 @@ export class LabApp {
     const species = el('select');
     for (const sp of Object.values(PROFILES)) species.append(el('option', { value: sp.species }, sp.label));
     const seed = el('input', { type: 'number' });
+    const mind = el('select');
+    for (const m of MIND_MODELS) mind.append(el('option', { value: m }, MIND_MODEL_LABELS[m]));
     const learning = check(false);
     const purpose = el('p', { class: 'purpose' });
     p.append(
@@ -247,7 +316,8 @@ export class LabApp {
       purpose,
       lab('実験体', species),
       lab('乱数シード', seed),
-      lab('学習 (経験学習)', learning),
+      lab('知能', mind),
+      lab('学習 (経験学習・v0.1 のみ)', learning),
     );
     const onCfg = () =>
       this.applyConfig({
@@ -256,9 +326,11 @@ export class LabApp {
         scenario: undefined,
         species: species.value as Species,
         seed: Number(seed.value) || 0,
-        mode: learning.checked ? 'hybrid' : 'rule-only',
+        mindModel: mind.value as MindModel,
+        // v0.2 の知能は学習しない (E1 の範囲外)
+        mode: learning.checked && mind.value === 'v0.1' ? 'hybrid' : 'rule-only',
       });
-    for (const c of [scenario, species, seed, learning]) c.addEventListener('change', onCfg);
+    for (const c of [scenario, species, mind, seed, learning]) c.addEventListener('change', onCfg);
 
     const io = el('div', { class: 'row' });
     const saveCond = el('button', {}, '条件を保存');
@@ -303,7 +375,9 @@ export class LabApp {
     repro.onclick = () => this.checkReproducibility();
     const batch = el('button', {}, '10試行を一括実行');
     batch.onclick = () => void this.runBatch(10);
-    tools.append(repro, batch);
+    const compareBtn = el('button', {}, '旧知能と新知能を比較 (各10試行)');
+    compareBtn.onclick = () => void this.compareModels(10);
+    tools.append(repro, batch, compareBtn);
     const info = el('div', { class: 'legend' });
     const status = el('div', { class: 'status' });
     p.append(tools, info, status);
@@ -331,10 +405,12 @@ export class LabApp {
 
     // 動物の認識
     const perceived = el('div');
+    const drives = el('div');
     const decision = el('div');
     const map = el('canvas', { class: 'map' });
     p.append(
       el('h2', { class: 'perceived' }, '動物の認識 — 動物が知っていること'),
+      drives,
       perceived,
       el('h3', {}, '探索履歴 (記憶マップ)'),
       map,
@@ -359,7 +435,8 @@ export class LabApp {
       b.onclick = () => this.download(k);
       ex.append(b);
     }
-    p.append(results, ex);
+    const compare = el('div');
+    p.append(results, ex, el('h2', {}, '旧知能と新知能の比較'), compare);
     const log = el('div', { class: 'log' });
     p.append(el('h2', {}, 'イベントログ'), log);
 
@@ -374,8 +451,8 @@ export class LabApp {
     this.viewport.append(overlay, legend);
 
     this.ui = {
-      purpose, status, perceived, decision, truth, map, results, log, info, overlay, start, pause,
-      controls: { scenario, species, seed, learning },
+      purpose, status, perceived, drives, decision, truth, map, results, compare, log, info, overlay, start, pause,
+      controls: { scenario, species, mind, seed, learning },
     };
     this.syncControls();
     this.renderResults();
@@ -386,7 +463,9 @@ export class LabApp {
     (c.scenario as HTMLSelectElement).value = this.cfg.scenarioId;
     (c.species as HTMLSelectElement).value = this.cfg.species;
     (c.seed as HTMLInputElement).value = String(this.cfg.seed);
+    (c.mind as HTMLSelectElement).value = this.cfg.mindModel ?? 'v0.1';
     (c.learning as HTMLInputElement).checked = this.cfg.mode !== 'rule-only';
+    (c.learning as HTMLInputElement).disabled = (this.cfg.mindModel ?? 'v0.1') !== 'v0.1';
   }
 
   // ---------- パネルの更新 ----------
@@ -398,7 +477,10 @@ export class LabApp {
     this.ui.pause.textContent = this.state === 'paused' ? '▶ 再開' : '❚❚ 一時停止';
     this.ui.pause.disabled = this.state === 'stopped';
     this.ui.status.textContent = `${RUN_LABEL[this.state]} · 試行 #${this.trial} · 試行シード ${s.opts.seed} · 実験時間 ${s.time.toFixed(1)} / ${s.scenario.duration}s`;
-    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 学習${this.cfg.mode === 'rule-only' ? 'OFF' : 'ON'} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
+    const model = this.cfg.mindModel ?? 'v0.1';
+    const learn = model === 'v0.1' ? ` · 学習${this.cfg.mode === 'rule-only' ? 'OFF' : 'ON'}` : '';
+    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${model === 'v0.1' ? 'v0.1' : 'v0.2'}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
+    this.renderDrives(a);
     this.renderPerceived(a);
     this.renderDecision(a);
     this.renderTruth(a);
@@ -412,7 +494,8 @@ export class LabApp {
     const sen = a.profile.senses;
     const kv = el('div', { class: 'kv' });
     const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
-    add('行動状態', cur ? OPTION_LABELS[cur.id] + (a.alive ? '' : ' (停止)') : '—');
+    const motive = a.brain instanceof DriveBrain && a.brain.current ? ` (動機: ${MOTIVE_LABELS[a.brain.current.motive]})` : '';
+    add('行動状態', cur ? OPTION_LABELS[cur.id] + motive + (a.alive ? '' : ' (停止)') : '—');
     add('移動目標', cur?.target ? xz(cur.target) : '—');
     add('エネルギー', `${a.energy.toFixed(1)} / ${a.profile.physiology.maxEnergy}`);
     add('視覚センサー', `視野角 ${sen.fovDeg}° / 視認距離 ${sen.visionRange}m`);
@@ -438,7 +521,11 @@ export class LabApp {
   }
 
   private renderDecision(a: Agent): void {
-    const d = a.brain.lastDecision;
+    if (a.brain instanceof DriveBrain) {
+      this.renderDriveDecision(a.brain);
+      return;
+    }
+    const d = a.brain instanceof Brain ? a.brain.lastDecision : null;
     if (!d) {
       this.ui.decision.replaceChildren();
       return;
@@ -461,6 +548,130 @@ export class LabApp {
       t.append(tr);
     });
     this.ui.decision.replaceChildren(el('h3', {}, `行動選択の内訳 (${d.time.toFixed(1)}s, 灰色 = 選べない)`), t);
+  }
+
+  /** 内部状態 (v0.2 の知能) */
+  private renderDrives(a: Agent): void {
+    if (!(a.brain instanceof DriveBrain)) {
+      this.ui.drives.replaceChildren(
+        el('h3', {}, '内部状態'),
+        el('div', { class: 'legend' }, 'v0.1 の知能はエネルギー残量だけで判断します (空腹度・疲労度・好奇心はありません)。'),
+      );
+      return;
+    }
+    const d = a.brain.drives;
+    const rows = DRIVE_KEYS.map((k) => {
+      const row = el('div', { class: 'drive' });
+      const bar = el('div', { class: 'bar' });
+      const fill = el('div');
+      fill.style.width = `${(d[k] * 100).toFixed(0)}%`;
+      fill.style.background = DRIVE_COLORS[k];
+      bar.append(fill);
+      row.append(el('span', {}, DRIVE_LABELS[k]), bar, el('span', { class: 'num' }, d[k].toFixed(2)));
+      return row;
+    });
+    const chart = el('canvas', { class: 'chart', width: '320', height: '80' });
+    drawHistory(chart, a.brain.history);
+    const legend = el('div', { class: 'legend' });
+    legend.innerHTML = DRIVE_KEYS.map((k) => `<b class="sw" style="background:${DRIVE_COLORS[k]}"></b>${DRIVE_LABELS[k]}`).join('　') + '　(直近 120 秒)';
+    this.ui.drives.replaceChildren(el('h3', {}, '内部状態'), ...rows, chart, legend);
+  }
+
+  /** v0.2 の知能の行動候補の評価 */
+  private renderDriveDecision(b: DriveBrain): void {
+    const ev = b.lastEvaluation;
+    const d = b.lastDecision;
+    if (!ev || !d) {
+      this.ui.decision.replaceChildren();
+      return;
+    }
+    const t = el('table', { class: 'eval' });
+    const hr = el('tr');
+    for (const h of ['行動候補', '空腹', '疲労', '好奇心', '基礎', '継続', '点数', '確率', '主な動機']) hr.append(el('th', {}, h));
+    t.append(hr);
+    const f = (x: number) => (x === 0 ? '·' : x.toFixed(2));
+    for (const c of ev.candidates) {
+      if (!this.cfg.smell && c.id === 'follow_scent') continue;
+      const tr = el('tr');
+      if (c.id === b.current?.id) tr.className = 'chosen';
+      else if (!c.available) tr.className = 'na';
+      tr.append(
+        el('td', {}, OPTION_LABELS[c.id]),
+        el('td', {}, f(c.terms.hunger)),
+        el('td', {}, f(c.terms.fatigue)),
+        el('td', {}, f(c.terms.curiosity)),
+        el('td', {}, f(c.terms.base)),
+        el('td', {}, f(c.terms.persistence)),
+        el('td', {}, c.available ? c.score.toFixed(2) : '—'),
+        el('td', {}, c.available && ev.current === null ? `${(c.prob * 100).toFixed(0)}%` : c.available ? '' : '—'),
+        el('td', {}, MOTIVE_LABELS[c.motive]),
+      );
+      t.append(tr);
+    }
+    const kind = ev.current === null ? '選択時の評価 (確率で選ぶ)' : '実行中の再評価 (継続ボーナス付き。他が上回れば中断)';
+    const note = el(
+      'div',
+      { class: 'legend' },
+      `選択: ${OPTION_LABELS[d.chosen]} / 主な動機: ${MOTIVE_LABELS[d.motive]} / 理由: ${REASON_LABELS[d.reason]} (${d.time.toFixed(1)}s)`,
+    );
+    this.ui.decision.replaceChildren(el('h3', {}, `行動候補の評価 — ${kind} ${ev.time.toFixed(1)}s`), t, note);
+  }
+
+  /** 同じ条件・同じシードで v0.1 と v0.2 の知能を描画なしで走らせて比べる */
+  private async compareModels(n: number): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.state = 'stopped';
+    const out: Record<MindModel, AgentTrialMetrics[]> = { 'v0.1': [], drives: [] };
+    const csv: string[] = [];
+    for (const model of MIND_MODELS) {
+      const cfg: ExperimentConfig = { ...this.cfg, mindModel: model, mode: model === 'v0.1' ? this.cfg.mode : 'rule-only' };
+      const minds = new Map<string, MindStore>();
+      const trials: TrialRecord[] = [];
+      for (let i = 0; i < n; i++) {
+        this.ui.info.textContent = `比較中… ${model === 'v0.1' ? 'v0.1' : 'v0.2'} ${i + 1}/${n}`;
+        const t = { ...runTrial(cfg, i, minds), recordedAt: nowIso() };
+        trials.push(t);
+        out[model].push(t.agents[0]);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      const c = toCSV(buildResult(cfg, trials, minds, { startedAt: this.startedAt, savedAt: nowIso() })).trimEnd().split('\n');
+      csv.push(...(csv.length ? c.slice(1) : c));
+    }
+    this.busy = false;
+    this.ui.info.textContent = `比較が終わりました (各 ${n} 試行、試行 #0〜#${n - 1} を同じシードで実行)`;
+    this.renderComparison(out, n, csv.join('\n') + '\n');
+    this.resetTrial();
+  }
+
+  private renderComparison(out: Record<MindModel, AgentTrialMetrics[]>, n: number, csv: string): void {
+    const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
+    const share = (m: MindModel, ids: OptionId[]) => mean(out[m].map((a) => ids.reduce((s, id) => s + (a.timeShare?.[id] ?? 0), 0)));
+    const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+    const firsts = (m: MindModel) => mean(out[m].map((a) => a.timeToFirstFood).filter((x): x is number => x !== null));
+    const perMin = (m: MindModel) => mean(out[m].map((a) => Object.values(a.optionCounts).reduce((s, x) => s + x, 0) / (a.survivalTime / 60)));
+    const row = (label: string, f: (m: MindModel) => string) => [label, f('v0.1'), f('drives')];
+    const rows = [
+      row('ターゲット到達数 (平均)', (m) => mean(out[m].map((a) => a.foodEaten)).toFixed(1)),
+      row('最初の到達まで (秒)', (m) => (Number.isNaN(firsts(m)) ? '-' : firsts(m).toFixed(1))),
+      row('生存率', (m) => pct(mean(out[m].map((a) => (a.survived ? 1 : 0))))),
+      row('踏査率', (m) => pct(mean(out[m].map((a) => a.coverage)))),
+      row('時間: 休む', (m) => pct(share(m, ['rest']))),
+      row('時間: 見回す', (m) => pct(share(m, ['scan']))),
+      row('時間: 探索', (m) => pct(share(m, ['explore']))),
+      row('時間: ターゲットへ向かう', (m) => pct(share(m, ['eat_visible', 'recall_food', 'forage_site', 'follow_scent']))),
+      row('行動の選択回数 (毎分)', (m) => perMin(m).toFixed(1)),
+      row('平均 空腹度 / 疲労度 / 好奇心', (m) =>
+        m === 'v0.1' ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
+      ),
+    ];
+    const dl = el('button', {}, '比較結果を CSV で保存');
+    dl.onclick = () => saveFile(`chimera_compare_${this.cfg.scenarioId}_${this.cfg.species}_seed${this.cfg.seed}_${n}trials.csv`, csv, 'text/csv');
+    this.ui.compare.replaceChildren(
+      el('div', { class: 'legend' }, `${this.sim.scenario.name} / ${PROFILES[this.cfg.species].label} / シード ${this.cfg.seed} / 各 ${n} 試行`),
+      table(['指標', 'v0.1 (基準)', 'v0.2'], rows, ''),
+      dl,
+    );
   }
 
   private renderTruth(a: Agent): void {
@@ -517,13 +728,23 @@ export class LabApp {
       this.ui.results.replaceChildren(el('div', { class: 'legend' }, 'まだ記録された試行はありません (■ 停止 または時間切れで記録)。'));
       return;
     }
+    const pct = (x: number | undefined) => (x === undefined ? '-' : `${(x * 100).toFixed(0)}%`);
     const rows = this.results.slice(-12).map((r) => {
       const a = r.agents[0];
-      return [`#${r.trial}`, String(a.foodEaten), a.timeToFirstFood?.toFixed(1) ?? '-', `${(a.coverage * 100).toFixed(0)}%`, r.fingerprint];
+      return [
+        `#${r.trial}`,
+        a.mindModel === 'drives' ? 'v0.2' : 'v0.1',
+        String(a.foodEaten),
+        a.timeToFirstFood?.toFixed(1) ?? '-',
+        pct(a.timeShare?.rest),
+        pct(a.timeShare?.scan),
+        `${(a.coverage * 100).toFixed(0)}%`,
+        r.fingerprint,
+      ];
     });
     this.ui.results.replaceChildren(
       el('div', { class: 'legend' }, `全 ${this.results.length} 試行 (直近12件)`),
-      table(['試行', '到達数', '初到達(s)', '踏査率', '指紋'], rows, ''),
+      table(['試行', '知能', '到達数', '初到達(s)', '休息', '見回し', '踏査率', '指紋'], rows, ''),
     );
   }
 
@@ -558,6 +779,8 @@ export class LabApp {
           fingerprint: this.sim.fingerprint(),
           events: this.sim.events,
           trajectories: Object.fromEntries(this.sim.trajectories),
+          // v0.2 の知能のみ: 内部状態の時系列 [時刻, エネルギー, 空腹度, 疲労度, 好奇心]
+          drives: Object.fromEntries(this.sim.agents.filter((a) => a.brain instanceof DriveBrain).map((a) => [a.id, (a.brain as DriveBrain).history])),
         },
         null,
         2,
@@ -568,12 +791,7 @@ export class LabApp {
       body = kind === 'data' ? JSON.stringify(result, null, 2) : toCSV(result);
       name = `chimera_data_${tag}_${this.results.length}trials.${kind === 'data' ? 'json' : 'csv'}`;
     }
-    const blob = new Blob([body], { type: kind === 'csv' ? 'text/csv' : 'application/json' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(link.href);
+    saveFile(name, body, kind === 'csv' ? 'text/csv' : 'application/json');
   }
 
   private async load(input: HTMLInputElement): Promise<void> {

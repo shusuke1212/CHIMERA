@@ -1,4 +1,5 @@
 import type { Species } from '../core/types';
+import type { DriveParams } from '../mind/drives';
 
 export interface BodyParams {
   radius: number;
@@ -45,8 +46,29 @@ export interface SpeciesProfile {
   body: BodyParams;
   senses: SenseParams;
   physiology: PhysiologyParams;
+  /** v0.1 の知能が使う生得的傾向 */
   mind: MindParams;
+  /** v0.2 の知能 (複数の内部状態) が使う増減の速さ。v0.1 では使わない */
+  drives: DriveParams;
 }
+
+/** 内部状態の共通の初期値。種ごとの違いは下で上書きする (数値は仮置き) */
+const BASE_DRIVES: DriveParams = {
+  hungerOnset: 0.85,
+  hungerMax: 0.2,
+  satietyPerFood: 0.6,
+  satietyTau: 45,
+  fatiguePerMeter: 0.005,
+  fatigueRunMul: 2,
+  fatigueAwake: 0.002,
+  fatigueRecovery: 0.03,
+  curiosityRise: 0.012,
+  curiosityNovelPlace: 0.012,
+  curiosityNewObject: 0.08,
+  curiosityScan: 0.06,
+  initialFatigue: 0.2,
+  initialCuriosity: 0.6,
+};
 
 /**
  * v0.1 の種プロファイル。値は実在動物の厳密な再現ではなく、
@@ -68,6 +90,8 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
       discount: 0.9,
       epsilon: 0.1,
     },
+    // サル型: 好奇心が上がりやすい
+    drives: { ...BASE_DRIVES, curiosityRise: 0.014 },
   },
   cat: {
     species: 'cat',
@@ -84,5 +108,7 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
       discount: 0.9,
       epsilon: 0.1,
     },
+    // ネコ型: 疲れにくいが、回復には長い休息が要る。好奇心は上がりにくい
+    drives: { ...BASE_DRIVES, fatiguePerMeter: 0.0045, fatigueRecovery: 0.022, curiosityRise: 0.01 },
   },
 };

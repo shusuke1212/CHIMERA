@@ -2,6 +2,8 @@ import type { Species } from '../core/types';
 import { MIND_MODES, type MindMode } from '../mind/brain';
 import { QLearner, type LearnerSnapshot } from '../mind/learner';
 import type { LongTermSnapshot } from '../mind/memory';
+import { MIND_MODELS, type MindModel } from '../mind/mind';
+import { OPTION_IDS } from '../mind/options';
 import { Simulation, type MindStore, type TrialMetrics } from '../sim/simulation';
 import { APP_VERSION, BUILD_INFO, type BuildInfo } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
@@ -16,8 +18,10 @@ export const CHIMERA_VERSION = APP_VERSION;
 export interface ExperimentConfig {
   scenarioId: string;
   species: Species;
-  /** rule-only = 学習 OFF (既定)。hybrid = ルール + 経験学習。learn-only は実験用。 */
+  /** rule-only = 学習 OFF (既定)。hybrid = ルール + 経験学習。learn-only は実験用。v0.2 の知能では学習しない */
   mode: MindMode;
+  /** 知能のモデル (v0.2 で追加。省略時・古いファイルは v0.1) */
+  mindModel?: MindModel;
   smell: boolean;
   trials: number;
   seed: number;
@@ -29,6 +33,7 @@ export const DEFAULT_CONFIG: ExperimentConfig = {
   scenarioId: 'open-field',
   species: 'monkey',
   mode: 'rule-only',
+  mindModel: 'v0.1',
   smell: false,
   trials: 10,
   seed: 1,
@@ -58,6 +63,8 @@ export interface ExperimentMeta {
     scenarioId: string;
     scenarioName: string;
     species: string;
+    /** v0.2 で追加 */
+    mindModel?: MindModel;
     learning: boolean;
     mode: string;
     smell: boolean;
@@ -81,7 +88,8 @@ export function buildMeta(cfg: ExperimentConfig, times: MetaTimes = {}): Experim
       scenarioId: cfg.scenarioId,
       scenarioName: scenario.name,
       species: cfg.species,
-      learning: cfg.mode !== 'rule-only',
+      mindModel: cfg.mindModel ?? 'v0.1',
+      learning: cfg.mode !== 'rule-only' && (cfg.mindModel ?? 'v0.1') === 'v0.1',
       mode: cfg.mode,
       smell: cfg.smell,
     },
@@ -134,6 +142,7 @@ export function createSimulation(cfg: ExperimentConfig, trial: number, minds?: M
     seed: trialSeed(cfg.seed, trial),
     species: cfg.species,
     mode: cfg.mode,
+    mindModel: cfg.mindModel ?? 'v0.1',
     smell: cfg.smell,
     minds,
     persistLongTerm: cfg.persistLongTerm,
@@ -194,8 +203,10 @@ export function parseSaved(json: unknown): { config: ExperimentConfig; result?: 
     throw new Error('CHIMERA の条件ファイルまたは実験データではありません');
   }
   const config = { ...DEFAULT_CONFIG, ...o.config };
+  config.mindModel ??= 'v0.1';
   if (!MIND_MODES.includes(config.mode)) throw new Error(`不明なモード: ${config.mode}`);
   if (config.species !== 'monkey' && config.species !== 'cat') throw new Error(`不明な種: ${config.species}`);
+  if (!MIND_MODELS.includes(config.mindModel ?? 'v0.1')) throw new Error(`不明な知能モデル: ${config.mindModel}`);
   return { config, result: o.kind === 'chimera-experiment' ? (o as ExperimentResult) : undefined };
 }
 
@@ -231,6 +242,8 @@ export function toCSV(result: ExperimentResult): string {
     'distance', 'coverage', 'final_energy', 'survived', 'survival_time', 'fingerprint',
     // v0.1.1 で末尾に追加 (既存の列の位置は変えない)
     'recorded_at', 'app_version', 'git_commit',
+    // v0.2.0 で末尾に追加
+    'mind_model', ...OPTION_IDS.map((id) => `share_${id}`), 'mean_hunger', 'mean_fatigue', 'mean_curiosity',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -240,6 +253,8 @@ export function toCSV(result: ExperimentResult): string {
         a.timeToFirstFood?.toFixed(2) ?? '', a.distance.toFixed(2), a.coverage.toFixed(4),
         a.finalEnergy.toFixed(2), a.survived ? 1 : 0, a.survivalTime.toFixed(2), t.fingerprint,
         t.recordedAt ?? '', app?.version ?? '', app?.commit ?? '',
+        a.mindModel ?? '', ...OPTION_IDS.map((id) => a.timeShare?.[id]?.toFixed(4) ?? ''),
+        a.meanDrives?.hunger.toFixed(4) ?? '', a.meanDrives?.fatigue.toFixed(4) ?? '', a.meanDrives?.curiosity.toFixed(4) ?? '',
       ].join(','),
     ),
   );
