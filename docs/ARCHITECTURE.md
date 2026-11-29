@@ -16,10 +16,11 @@ src/
     options.ts     行動 (選択肢) の一覧
   agent/       実験体 = 身体 + 心 + 生理。観察用イベントを出す
   sim/         固定刻み (20Hz) の決定論的シミュレーション・軌跡・指紋
-  experiment/  施設定義・実験条件・試行の実行・保存形式・CSV
+  experiment/  施設定義・実験条件・試行の実行・保存形式・CSV・ビルド情報
   render/      Three.js 描画 (状態を読むだけ)
   ui/          観察画面と実行制御
-scripts/       ヘッドレス実験 (Node)・ブラウザ自動確認 (Playwright)
+distribution/  配布物に同梱するファイル (README.txt・予備サーバー serve.mjs)
+scripts/       ヘッドレス実験 (Node)・ブラウザ自動確認 (Playwright)・配布フォルダ作成
 tests/         Vitest (アーキテクチャ規約の検査を含む)
 ```
 
@@ -83,6 +84,15 @@ Body.step()   旋回・加減速・回避・衝突 (固定実装)
 | 条件ファイル | `chimera-conditions` | 実験条件 (施設定義・シード・実験体・学習 ON/OFF) |
 | 実験データ | `chimera-experiment` | 条件 + 全試行の結果 + 要約 + 学習状態 (読込で復元) |
 | 試行ログ | `chimera-trial-log` | 1 試行のイベントと軌跡 (分析用、読込は不要) |
+
+v0.1.1 から、各ファイルに `meta` (アプリのバージョン・コミット ID・ビルド日時・実験開始日時・保存日時・シード・条件の要約) が、
+各試行に `recordedAt` が付く。どちらも任意項目で、v0.1.0 のファイルも読み込める。
+日時は画面側 (`src/ui/`) で取得して渡し、シミュレーションの中では時計を使わない。
+
+## ビルドと配布
+
+`npm run build` は JS・CSS を埋め込んだ単一ファイル `dist/CHIMERA.html` を出力する (`vite.config.ts` のプラグイン)。
+詳細は [DISTRIBUTION.md](DISTRIBUTION.md)。
 
 ## 拡張の入口 (追加指示があってから)
 
