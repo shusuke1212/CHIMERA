@@ -13,7 +13,7 @@ export interface BuildInfo {
 
 declare const __CHIMERA_BUILD__: Omit<BuildInfo, 'name'> | undefined;
 
-export const APP_VERSION = '0.1.1';
+export const APP_VERSION = '0.2.0-dev.1';
 
 export const BUILD_INFO: BuildInfo =
   typeof __CHIMERA_BUILD__ !== 'undefined'

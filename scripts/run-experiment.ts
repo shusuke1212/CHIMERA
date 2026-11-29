@@ -4,6 +4,7 @@
  *   npm run experiment -- --learning on            (学習 ON。既定は OFF)
  *   npm run experiment -- --conditions saved.json  (保存した条件ファイル・実験データから再現)
  *   npm run experiment -- --verify                 (再現性の確認のみ)
+ *   npm run experiment -- --mind v0.2              (v0.2 の知能。既定は v0.1)
  * 結果は results/ に JSON と CSV で保存される。
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -37,6 +38,7 @@ if (arg('seed')) cfg.seed = Number(arg('seed'));
 if (arg('learning')) cfg.mode = arg('learning') === 'on' ? 'hybrid' : 'rule-only';
 if (arg('mode')) cfg.mode = arg('mode') as MindMode;
 if (arg('smell')) cfg.smell = arg('smell') === 'on';
+if (arg('mind')) cfg.mindModel = arg('mind') === 'v0.2' || arg('mind') === 'drives' ? 'drives' : 'v0.1';
 cfg.persistLongTerm = cfg.mode !== 'rule-only';
 
 if (!MIND_MODES.includes(cfg.mode)) throw new Error(`--mode must be one of ${MIND_MODES.join(', ')}`);
