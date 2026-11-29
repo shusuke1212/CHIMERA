@@ -8,7 +8,7 @@
 | 項目 | 内容 |
 | --- | --- |
 | 対象 | v0.1 (`src/mind/brain.ts`)、v0.2 (`src/mind/driveBrain.ts` の既定設定)、R0 (既定設定) |
-| 修正 | 研究用モデル R1 (`fixExploreArrival`) |
+| 修正 | 研究用モデル R1 (`fixExploreArrival`、v0.2.0-dev.4)。効果は `docs/DESIGN_RESEARCH.md` |
 | 発見 | 2026-11-29 の行動調査 (v0.2 の約 240 試行の観察を受けた調査) |
 
 **原因**: 行動「探索」の実行で、目標まで 0.5m 以内に入ると身体に「停止」を命じる。

@@ -1,6 +1,6 @@
 {
   "name": "chimera",
-  "version": "0.2.0-dev.3",
+  "version": "0.2.0-dev.4",
   "private": true,
   "description": "CHIMERA: 3D browser lab for studying perception, memory, exploration and action selection in simulated animals",
   "type": "module",

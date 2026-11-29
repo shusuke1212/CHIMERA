@@ -69,3 +69,34 @@ describe('action observer (R0)', () => {
     expect(m.meanChosenProb).toBeNull();
   });
 });
+
+/** R1 の指紋 (シード 1・試行 0)。承認後は R2 以降の比較基準として凍結する */
+const R1_FINGERPRINTS: Record<string, string> = {
+  'open-field/monkey': '7986a848-3600',
+  'open-field/cat': '659e1a4b-3600',
+  'fixed-patches/monkey': '823cea37-3600',
+  'fixed-patches/cat': '9de9715a-3600',
+  'occluded-rooms/monkey': '598281da-3600',
+  'occluded-rooms/cat': 'f58800a0-3600',
+};
+
+describe('R1 (v0.2 + exploration arrival fix only)', () => {
+  it.each(Object.entries(R1_FINGERPRINTS))('fingerprint %s', (key, fp) => {
+    const [scenarioId, species] = key.split('/') as [string, 'monkey' | 'cat'];
+    expect(createSimulation(cfg({ scenarioId, species, mindModel: 'r1' }), 0).runToEnd().fingerprint).toBe(fp);
+  });
+
+  it('fixes KI-1: exploration ends by arrival and no longer stands still until timeout', () => {
+    const r = runExperiment(cfg({ mindModel: 'r1', trials: 3 }));
+    const agents = r.trials.map((t) => t.agents[0]);
+    const stationary = agents.reduce((s, a) => s + a.observation!.stationaryByAction.explore, 0);
+    const exploreTime = agents.reduce((s, a) => s + a.timeShare!.explore * a.survivalTime, 0);
+    expect(stationary / exploreTime).toBeLessThan(0.1);
+    expect(agents.reduce((s, a) => s + a.observation!.endReasons.arrived, 0)).toBeGreaterThan(10);
+  });
+
+  it('differs from v0.2 only by the fix (same options otherwise)', () => {
+    expect(driveOptions('r1')).toEqual({ ...driveOptions('r0'), fixExploreArrival: true });
+    expect(driveOptions('r1', { persistence: false }).fixExploreArrival).toBe(true);
+  });
+});
