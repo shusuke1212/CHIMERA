@@ -5,11 +5,13 @@
  *   npm run experiment -- --conditions saved.json  (保存した条件ファイル・実験データから再現)
  *   npm run experiment -- --verify                 (再現性の確認のみ)
  *   npm run experiment -- --mind v0.2              (v0.2 の知能。既定は v0.1)
+ *   npm run experiment -- --mind r0 --ablate site  (研究用モデル + 比較条件。spatial,sighting,site,persistence)
  * 結果は results/ に JSON と CSV で保存される。
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Species } from '../src/core/types';
+import type { Ablation } from '../src/mind/mind';
 import { MIND_MODES, type MindMode } from '../src/mind/brain';
 import {
   DEFAULT_CONFIG,
@@ -38,7 +40,19 @@ if (arg('seed')) cfg.seed = Number(arg('seed'));
 if (arg('learning')) cfg.mode = arg('learning') === 'on' ? 'hybrid' : 'rule-only';
 if (arg('mode')) cfg.mode = arg('mode') as MindMode;
 if (arg('smell')) cfg.smell = arg('smell') === 'on';
-if (arg('mind')) cfg.mindModel = arg('mind') === 'v0.2' || arg('mind') === 'drives' ? 'drives' : 'v0.1';
+if (arg('mind')) {
+  const m = arg('mind')!;
+  cfg.mindModel = m === 'v0.2' || m === 'drives' ? 'drives' : m === 'r0' ? 'r0' : 'v0.1';
+}
+// 研究用モデルの比較条件: --ablate spatial,sighting,site,persistence (研究用モデルのみ)
+if (arg('ablate')) {
+  const map: Record<string, keyof Ablation> = { spatial: 'spatialHistory', sighting: 'sightingMemory', site: 'siteMemory', persistence: 'persistence' };
+  cfg.ablation = {};
+  for (const k of arg('ablate')!.split(',')) {
+    if (!map[k]) throw new Error(`--ablate must be a comma list of ${Object.keys(map).join(', ')}`);
+    cfg.ablation[map[k]] = false;
+  }
+}
 cfg.persistLongTerm = cfg.mode !== 'rule-only';
 
 if (!MIND_MODES.includes(cfg.mode)) throw new Error(`--mode must be one of ${MIND_MODES.join(', ')}`);

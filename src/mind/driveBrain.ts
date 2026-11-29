@@ -83,7 +83,35 @@ export const DRIVE_SELECTION = {
   minRest: 3,
 };
 
-const TIMEOUT: Record<OptionId, number> = {
+/**
+ * 研究用モデル (R 系) の設定。既定値 (V02_OPTIONS) では v0.2 と完全に同じ動作になる (指紋で検査)。
+ * v0.2 そのもの (mindModel 'drives') は常に既定値で動く。
+ */
+export interface DriveBrainOptions {
+  /** 探索の到着判定の不整合を直す (R1)。v0.1・v0.2 には不整合がある (docs/KNOWN_ISSUES.md) */
+  fixExploreArrival: boolean;
+  /** 比較条件: 探索の行き先選びに探索履歴 (新規性) を使う */
+  spatialHistory: boolean;
+  /** 比較条件: 目撃の記憶 (最後に確認したターゲット位置) を判断に使う */
+  sightingMemory: boolean;
+  /** 比較条件: 食べた場所の記憶を判断に使う */
+  siteMemory: boolean;
+  /** 比較条件: 継続ボーナスを使う */
+  persistence: boolean;
+}
+
+export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
+  fixExploreArrival: false,
+  spatialHistory: true,
+  sightingMemory: true,
+  siteMemory: true,
+  persistence: true,
+});
+
+/** 探索の到着とみなす距離 (R1)。行動の実行で停止を命じる距離と同じにする */
+const EXPLORE_ARRIVE = 0.5;
+
+export const DRIVE_TIMEOUT: Record<OptionId, number> = {
   eat_visible: 8,
   recall_food: 12,
   forage_site: 15,
@@ -127,9 +155,15 @@ export class DriveBrain implements Mind {
     readonly learner: QLearner,
     world: { width: number; depth: number },
     energy01: number,
+    readonly options: Readonly<DriveBrainOptions> = V02_OPTIONS,
   ) {
     this.memory = new Memory(world.width, world.depth, profile.mind.workingMemorySeconds);
     this.drives = new Drives(profile.drives, energy01);
+  }
+
+  /** 実行中の行動に付く継続ボーナス */
+  get persistenceBonus(): number {
+    return this.options.persistence ? DRIVE_SELECTION.persistence : 0;
   }
 
   meanDrives(): DriveLevels | null {
@@ -221,8 +255,8 @@ export class DriveBrain implements Mind {
   availability(p: Percept): Record<OptionId, boolean> {
     return {
       eat_visible: p.visible.some((o) => o.kind === 'food'),
-      recall_food: this.memory.nearestRememberedFood(p.pos) !== null,
-      forage_site: this.memory.bestFoodSite(p.pos) !== null,
+      recall_food: this.options.sightingMemory && this.memory.nearestRememberedFood(p.pos) !== null,
+      forage_site: this.options.siteMemory && this.memory.bestFoodSite(p.pos) !== null,
       follow_scent: p.smell.bearing !== null,
       explore: true,
       scan: true,
@@ -253,7 +287,7 @@ export class DriveBrain implements Mind {
     };
 
     const candidates: Candidate[] = OPTION_IDS.map((id) => {
-      const persistence = id === current ? DRIVE_SELECTION.persistence : 0;
+      const persistence = id === current ? this.persistenceBonus : 0;
       const terms = { ...raw[id], persistence };
       const score = terms.hunger + terms.fatigue + terms.curiosity + terms.base + terms.persistence;
       return { id, available: avail[id], terms, score, prob: 0, motive: mainMotive(terms) };
@@ -322,7 +356,7 @@ export class DriveBrain implements Mind {
         o.target = this.memory.bestFoodSite(p.pos)?.pos ?? null;
         break;
       case 'explore':
-        o.target = this.memory.novelTarget(p.pos, p.heading, ctx.rng, ctx.isFree);
+        o.target = this.memory.novelTarget(p.pos, p.heading, ctx.rng, ctx.isFree, 8, this.options.spatialHistory);
         break;
       default:
         break;
@@ -331,7 +365,7 @@ export class DriveBrain implements Mind {
 
   private shouldTerminate(o: ActiveOption, p: Percept): boolean {
     const elapsed = p.time - o.start;
-    if (elapsed >= TIMEOUT[o.id]) return true;
+    if (elapsed >= DRIVE_TIMEOUT[o.id]) return true;
     if (p.stuck) return true;
     const foodVisible = p.visible.some((x) => x.kind === 'food');
     switch (o.id) {
@@ -345,7 +379,8 @@ export class DriveBrain implements Mind {
       case 'follow_scent':
         return foodVisible || p.smell.bearing === null;
       case 'explore':
-        return p.arrived;
+        // v0.1・v0.2: 0.5m 以内で停止を命じるが、終了は身体の到着 (0.45m) だけを見るため、停止するとタイムアウトまで終わらない
+        return p.arrived || (this.options.fixExploreArrival && o.target !== null && dist(p.pos, o.target) < EXPLORE_ARRIVE);
       case 'scan':
         return false;
       case 'rest':
@@ -372,7 +407,7 @@ export class DriveBrain implements Mind {
       case 'forage_site':
       case 'explore':
         if (!o.target) return { kind: 'idle' };
-        if (o.id === 'explore' && dist(p.pos, o.target) < 0.5) return { kind: 'idle' };
+        if (o.id === 'explore' && dist(p.pos, o.target) < EXPLORE_ARRIVE) return { kind: 'idle' };
         return { kind: 'goto', target: o.target, gait: o.id === 'recall_food' && this.drives.hunger > 0.6 ? 'run' : 'walk' };
       case 'scan':
         return { kind: 'turn', direction: o.scanDir };

@@ -6,8 +6,9 @@ import type { QLearner } from '../mind/learner';
 import { DriveBrain } from '../mind/driveBrain';
 import type { DriveLevels } from '../mind/drives';
 import type { LongTermSnapshot } from '../mind/memory';
-import type { MindModel } from '../mind/mind';
+import type { Ablation, MindModel } from '../mind/mind';
 import { OPTION_IDS, type OptionId } from '../mind/options';
+import type { ObservationSummary } from './observer';
 import { PROFILES } from '../species/profiles';
 import type { Scenario } from '../experiment/scenarios';
 import { World } from '../world/world';
@@ -25,6 +26,8 @@ export interface SimOptions {
   mode: MindMode;
   /** 知能のモデル (省略時は v0.1) */
   mindModel?: MindModel;
+  /** 研究用モデルの比較条件 */
+  ablation?: Ablation;
   /** 嗅覚を使うか (初回範囲では OFF) */
   smell?: boolean;
   /** agentId → 経験。渡すと学習が試行をまたいで蓄積する (中身は破壊的に更新される) */
@@ -57,6 +60,8 @@ export interface AgentTrialMetrics {
   timeShare?: Record<OptionId, number>;
   /** v0.2 で追加: 内部状態の時間平均 (v0.2 の知能のみ) */
   meanDrives?: DriveLevels;
+  /** v0.2.0-dev.3 で追加: 行動の観察 (終了理由・移動状態・選択の根拠) */
+  observation?: ObservationSummary;
 }
 
 export interface TrialMetrics {
@@ -111,6 +116,7 @@ export class Simulation {
       store.learner,
       this.world,
       opts.mindModel ?? 'v0.1',
+      opts.ablation,
     );
     agent.smell = opts.smell ?? false;
     if (opts.persistLongTerm && store.longTerm) agent.brain.memory.importLongTerm(store.longTerm);
@@ -182,6 +188,7 @@ export class Simulation {
         learnerUpdates: a.brain.learner.updates,
         mindModel: a.mindModel,
         timeShare: share(a.timeByOption),
+        observation: a.observer.summary(),
         ...(a.brain instanceof DriveBrain && a.brain.meanDrives() ? { meanDrives: a.brain.meanDrives()! } : {}),
       })),
     };

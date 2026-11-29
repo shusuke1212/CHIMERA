@@ -4,12 +4,13 @@ import type { Species, Vec2 } from '../core/types';
 import { Body } from '../body/body';
 import { Brain, type MindMode } from '../mind/brain';
 import { DriveBrain } from '../mind/driveBrain';
-import type { Mind, MindModel } from '../mind/mind';
+import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/mind';
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
 import { OPTION_IDS, type OptionId } from '../mind/options';
 import { inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
 import type { SpeciesProfile } from '../species/profiles';
+import { ActionObserver, type EndReason } from '../sim/observer';
 import type { World } from '../world/world';
 
 export interface AgentStats {
@@ -38,7 +39,9 @@ export type AgentEvent =
       motive?: string;
       reason?: string;
     }
-  | { type: 'memory'; agentId: string; kind: EpisodeType; pos: Vec2 };
+  | { type: 'memory'; agentId: string; kind: EpisodeType; pos: Vec2 }
+  /** v0.2.0-dev.3 で追加: 行動の終了 (終了理由・継続時間・実際に移動していた時間) */
+  | { type: 'action-end'; agentId: string; action: OptionId; reason: EndReason; duration: number; moving: number; motive?: string };
 
 const EAT_REACH = 0.4;
 /** 報酬 = エネルギー変化量 (最大値で正規化) × このスケール */
@@ -51,6 +54,8 @@ const REWARD_SCALE = 10;
 export class Agent {
   readonly body: Body;
   readonly brain: Mind;
+  /** 行動の観察 (判断には影響しない) */
+  readonly observer: ActionObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -71,13 +76,15 @@ export class Agent {
     learner: QLearner,
     world: World,
     readonly mindModel: MindModel = 'v0.1',
+    ablation?: Ablation,
   ) {
     this.body = new Body(profile.body, pos, heading);
     this.energy = profile.physiology.startEnergy;
     this.brain =
-      mindModel === 'drives'
-        ? new DriveBrain(profile, learner, world.cfg, this.energy / profile.physiology.maxEnergy)
-        : new Brain(profile, mode, learner, world.cfg);
+      mindModel === 'v0.1'
+        ? new Brain(profile, mode, learner, world.cfg)
+        : new DriveBrain(profile, learner, world.cfg, this.energy / profile.physiology.maxEnergy, driveOptions(mindModel, ablation));
+    this.observer = new ActionObserver(this.brain);
   }
 
   get species(): Species {
@@ -114,10 +121,14 @@ export class Agent {
       rng,
     });
     this.emitObservations(percept, emit);
+    const endEvent = (r: { action: OptionId; reason: EndReason; duration: number; moving: number; motive?: string }) =>
+      emit({ type: 'action-end', agentId: this.id, ...r, duration: +r.duration.toFixed(2), moving: +r.moving.toFixed(2) });
+    this.observer.afterDecide(percept, false, endEvent);
     const cur = this.brain.current?.id;
     if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
     this.body.step(dt, world);
+    this.observer.afterMove(dt, this.body.lastStepDistance);
 
     const before = this.energy;
     // 摂食は反射 (運動系と同じく事前実装): 届く距離の餌は自動で食べる
@@ -128,6 +139,7 @@ export class Agent {
       this.stats.foodEaten++;
       this.stats.firstFoodTime ??= time;
       this.brain.onAte(f.pos, `food:${f.id}`, time);
+      this.observer.onAte(time);
       this.seenTargets.delete(`food:${f.id}`);
       emit({ type: 'ate', agentId: this.id, foodId: f.id, energy: gained, pos: { ...f.pos } });
     }
@@ -143,6 +155,7 @@ export class Agent {
       this.alive = false;
       this.stats.deathTime = time;
       this.brain.finish({ ...percept, time: time + dt, energy01: 0 });
+      this.observer.end(time + dt, 'exhausted', endEvent);
       emit({ type: 'exhausted', agentId: this.id, pos: { ...this.body.pos } });
     }
   }

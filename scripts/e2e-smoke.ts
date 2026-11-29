@@ -218,6 +218,7 @@ try {
     ['内部状態', 'エネルギー', '空腹度', '疲労度', '好奇心'].every((k) => v2Text.includes(k)),
   );
   check('行動候補の評価 (確率・主な動機) が表示される', ['行動候補の評価', '主な動機', '継続'].every((k) => v2Text.includes(k)));
+  check('行動の記録 (終了理由・移動状態) が表示される', ['行動の記録', '終了理由'].every((k) => v2Text.includes(k)) && /移動中|止まっている|その場で回転中/.test(v2Text));
   await click(page, '■ 停止');
   await click(page, '旧知能と新知能を比較 (各10試行)');
   await page.waitForFunction(
