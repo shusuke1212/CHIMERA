@@ -52,7 +52,10 @@ describe('build info and experiment metadata', () => {
     expect(cols.slice(14, 17)).toEqual(['recorded_at', 'app_version', 'git_commit']);
     // v0.2.0 で末尾に追加
     expect(cols[17]).toBe('mind_model');
-    expect(cols.at(-1)).toBe('mean_curiosity');
+    expect(cols.indexOf('mean_curiosity')).toBeGreaterThan(17);
+    // v0.2.0-dev.3 で末尾に追加 (行動の観察)
+    expect(cols.indexOf('ablated')).toBe(cols.indexOf('mean_curiosity') + 1);
+    expect(cols.at(-1)).toBe('persistence_holds');
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });
 });

@@ -145,8 +145,11 @@ export class Memory {
     return 1 / (1 + this.visits[this.cellIndex(p)]);
   }
 
-  /** 新規性が高い移動先を候補からサンプリングして選ぶ (好奇心駆動の探索) */
-  novelTarget(pos: Vec2, heading: number, rng: Rng, isFree: (p: Vec2) => boolean, radius = 8): Vec2 {
+  /**
+   * 新規性が高い移動先を候補からサンプリングして選ぶ (好奇心駆動の探索)
+   * @param useNovelty 研究用の比較条件。false なら探索履歴 (新規性) を使わない。乱数の消費は同じ
+   */
+  novelTarget(pos: Vec2, heading: number, rng: Rng, isFree: (p: Vec2) => boolean, radius = 8, useNovelty = true): Vec2 {
     let best = add(pos, scale(fromAngle(heading), 2));
     let bestScore = -Infinity;
     for (let i = 0; i < 16; i++) {
@@ -154,7 +157,7 @@ export class Memory {
       const p = add(pos, scale(fromAngle(a), rng.range(2.5, radius)));
       if (!isFree(p)) continue;
       const forward = Math.cos(a - heading);
-      const s = this.novelty(p) + 0.15 * forward + rng.range(0, 0.05);
+      const s = (useNovelty ? this.novelty(p) : 0) + 0.15 * forward + rng.range(0, 0.05);
       if (s > bestScore) {
         bestScore = s;
         best = p;

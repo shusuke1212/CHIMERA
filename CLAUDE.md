@@ -52,8 +52,10 @@
 - 新しい施設は `src/experiment/scenarios.ts` に追加し、境界テストが全施設で通ることを確認する。
 - 指標を増やすときは `AgentTrialMetrics` と `toCSV` を両方更新する。
 - 変更は専用ブランチで行い、PR を作って報告する。**実機確認と承認が完了するまで main にマージしない。**
-- 次期開発 (本能と欲求) の設計は `docs/DESIGN_v0.2.md`。**v0.1.1 の心 (`src/mind/brain.ts`) は比較基準として変えない** (`tests/baseline.test.ts` の指紋で検査)。
-- v0.2 の段階 (E2 以降)、Pages の P2・P3、v0.3 (S0 以降) は、指示があるまで実装しない。
+- 次期開発 (本能と欲求) の設計は `docs/DESIGN_v0.2.md`。**v0.1 (`src/mind/brain.ts`) と v0.2 (`DriveBrain` の既定設定) は比較基準として凍結** (`tests/baseline.test.ts` の指紋で検査)。凍結モデルの既知の問題は直さず `docs/KNOWN_ISSUES.md` に記録する。
+- 知能の改良は研究用モデル (R 系、`docs/DESIGN_RESEARCH.md`) で行う。R0 の既定設定は v0.2 と同一であること (指紋で検査)。比較条件 (ablation) は研究用モデルだけに付ける。
+- 環境拡張の設計は `docs/DESIGN_ENV.md`。CHIMERA の目的は生物らしい動きで、採餌効率や記憶能力の向上そのものではない。
+- R2 以降、環境拡張、身体機能の追加、v0.2 の E2 以降、Pages の P2・P3、v0.3 (S0 以降) は、指示があるまで実装しない。
 
 ## 報告の決まり
 

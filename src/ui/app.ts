@@ -19,7 +19,8 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODELS, MIND_MODEL_LABELS, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, UI_MIND_MODELS, type MindModel } from '../mind/mind';
+import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
 import { SceneView, type Layers } from '../render/sceneView';
 import type { AgentTrialMetrics, MindStore, SimEvent, Simulation } from '../sim/simulation';
@@ -132,6 +133,8 @@ export function describeEvent(e: SimEvent): string {
       return `ターゲットに到達 (+${e.energy})`;
     case 'exhausted':
       return '力尽きた';
+    case 'action-end':
+      return `　└ ${OPTION_LABELS[e.action]} 終了: ${END_REASON_LABELS[e.reason]} (${e.duration.toFixed(1)}秒、うち移動 ${e.moving.toFixed(1)}秒)`;
   }
 }
 
@@ -312,7 +315,7 @@ export class LabApp {
     for (const sp of Object.values(PROFILES)) species.append(el('option', { value: sp.species }, sp.label));
     const seed = el('input', { type: 'number' });
     const mind = el('select');
-    for (const m of MIND_MODELS) mind.append(el('option', { value: m }, MIND_MODEL_LABELS[m]));
+    for (const m of UI_MIND_MODELS) mind.append(el('option', { value: m }, MIND_MODEL_LABELS[m]));
     const learning = check(false);
     const purpose = el('p', { class: 'purpose' });
     p.append(
@@ -499,7 +502,8 @@ export class LabApp {
     const kv = el('div', { class: 'kv' });
     const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
     const motive = a.brain instanceof DriveBrain && a.brain.current ? ` (動機: ${MOTIVE_LABELS[a.brain.current.motive]})` : '';
-    add('行動状態', cur ? OPTION_LABELS[cur.id] + motive + (a.alive ? '' : ' (停止)') : '—');
+    const motion = a.body.speed >= MOVING_SPEED ? '移動中' : a.body.cmd.kind === 'turn' ? 'その場で回転中' : '止まっている';
+    add('行動状態', cur ? OPTION_LABELS[cur.id] + motive + (a.alive ? ` — ${motion}` : ' (停止)') : '—');
     add('移動目標', cur?.target ? xz(cur.target) : '—');
     add('エネルギー', `${a.energy.toFixed(1)} / ${a.profile.physiology.maxEnergy}`);
     add('視覚センサー', `視野角 ${sen.fovDeg}° / 視認距離 ${sen.visionRange}m`);
@@ -527,6 +531,7 @@ export class LabApp {
   private renderDecision(a: Agent): void {
     if (a.brain instanceof DriveBrain) {
       this.renderDriveDecision(a.brain);
+      this.ui.decision.append(this.renderActionHistory(a));
       return;
     }
     const d = a.brain instanceof Brain ? a.brain.lastDecision : null;
@@ -551,7 +556,30 @@ export class LabApp {
       }
       t.append(tr);
     });
-    this.ui.decision.replaceChildren(el('h3', {}, `行動選択の内訳 (${d.time.toFixed(1)}s, 灰色 = 選べない)`), t);
+    this.ui.decision.replaceChildren(el('h3', {}, `行動選択の内訳 (${d.time.toFixed(1)}s, 灰色 = 選べない)`), t, this.renderActionHistory(a));
+  }
+
+  /** 行動の記録 (R0): 直近の行動の終了理由・継続時間・実際に移動していた時間 */
+  private renderActionHistory(a: Agent): HTMLElement {
+    const h = a.observer.history.slice(-8).reverse();
+    const rows = h.map((r) => [
+      `${r.start.toFixed(1)}s`,
+      OPTION_LABELS[r.action],
+      `${r.duration.toFixed(1)}秒`,
+      `${r.duration > 0 ? Math.round((100 * r.moving) / r.duration) : 0}%`,
+      END_REASON_LABELS[r.reason],
+    ]);
+    const o = a.observer.summary();
+    const reasons = END_REASONS.filter((k) => o.endReasons[k] > 0)
+      .map((k) => `${END_REASON_LABELS[k]} ${o.endReasons[k]}`)
+      .join(' / ');
+    const box = el('div');
+    box.append(
+      el('h3', {}, '行動の記録 (直近8件)'),
+      table(['開始', '行動', '継続', '移動', '終了理由'], rows, 'まだ終了した行動はありません'),
+      el('div', { class: 'legend' }, `終了理由の累計: ${reasons || '—'} / 移動していた時間 ${(o.movingShare * 100).toFixed(0)}%`),
+    );
+    return box;
   }
 
   /** 内部状態 (v0.2 の知能) */
@@ -618,7 +646,9 @@ export class LabApp {
       { class: 'legend' },
       `選択: ${OPTION_LABELS[d.chosen]} / 主な動機: ${MOTIVE_LABELS[d.motive]} / 理由: ${REASON_LABELS[d.reason]} (${d.time.toFixed(1)}s)`,
     );
-    this.ui.decision.replaceChildren(el('h3', {}, `行動候補の評価 — ${kind} ${ev.time.toFixed(1)}s`), t, note);
+    const wrap = el('div', { class: 'scroll-x' });
+    wrap.append(t);
+    this.ui.decision.replaceChildren(el('h3', {}, `行動候補の評価 — ${kind} ${ev.time.toFixed(1)}s`), wrap, note);
   }
 
   /** 同じ条件・同じシードで v0.1 と v0.2 の知能を描画なしで走らせて比べる */
@@ -626,9 +656,9 @@ export class LabApp {
     if (this.busy) return;
     this.busy = true;
     this.state = 'stopped';
-    const out: Record<MindModel, AgentTrialMetrics[]> = { 'v0.1': [], drives: [] };
+    const out = Object.fromEntries(UI_MIND_MODELS.map((m) => [m, []])) as unknown as Record<MindModel, AgentTrialMetrics[]>;
     const csv: string[] = [];
-    for (const model of MIND_MODELS) {
+    for (const model of UI_MIND_MODELS) {
       const cfg: ExperimentConfig = { ...this.cfg, mindModel: model, mode: model === 'v0.1' ? this.cfg.mode : 'rule-only' };
       const minds = new Map<string, MindStore>();
       const trials: TrialRecord[] = [];
@@ -654,6 +684,10 @@ export class LabApp {
     const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
     const firsts = (m: MindModel) => mean(out[m].map((a) => a.timeToFirstFood).filter((x): x is number => x !== null));
     const perMin = (m: MindModel) => mean(out[m].map((a) => Object.values(a.optionCounts).reduce((s, x) => s + x, 0) / (a.survivalTime / 60)));
+    const endShare = (m: MindModel, r: (typeof END_REASONS)[number]) => {
+      const tot = out[m].reduce((s, a) => s + END_REASONS.reduce((x, k) => x + (a.observation?.endReasons[k] ?? 0), 0), 0);
+      return tot > 0 ? out[m].reduce((s, a) => s + (a.observation?.endReasons[r] ?? 0), 0) / tot : 0;
+    };
     const row = (label: string, f: (m: MindModel) => string) => [label, f('v0.1'), f('drives')];
     const rows = [
       row('ターゲット到達数 (平均)', (m) => mean(out[m].map((a) => a.foodEaten)).toFixed(1)),
@@ -665,6 +699,11 @@ export class LabApp {
       row('時間: 探索', (m) => pct(share(m, ['explore']))),
       row('時間: ターゲットへ向かう', (m) => pct(share(m, ['eat_visible', 'recall_food', 'forage_site', 'follow_scent']))),
       row('行動の選択回数 (毎分)', (m) => perMin(m).toFixed(1)),
+      row('実際に移動していた時間', (m) => pct(mean(out[m].map((a) => a.observation?.movingShare ?? 0)))),
+      row('探索中に止まっていた時間 (秒)', (m) => mean(out[m].map((a) => a.observation?.stationaryByAction.explore ?? 0)).toFixed(0)),
+      row('行動の終わり方: 時間切れ', (m) => pct(endShare(m, 'timeout'))),
+      row('行動の終わり方: 到着', (m) => pct(endShare(m, 'arrived'))),
+      row('最高点の候補が選ばれた割合', (m) => pct(mean(out[m].map((a) => a.observation?.argmaxRate ?? 0)))),
       row('平均 空腹度 / 疲労度 / 好奇心', (m) =>
         m === 'v0.1' ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
       ),

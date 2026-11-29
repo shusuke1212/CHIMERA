@@ -2,9 +2,10 @@ import type { Species } from '../core/types';
 import { MIND_MODES, type MindMode } from '../mind/brain';
 import { QLearner, type LearnerSnapshot } from '../mind/learner';
 import type { LongTermSnapshot } from '../mind/memory';
-import { MIND_MODELS, type MindModel } from '../mind/mind';
+import { ABLATION_KEYS, MIND_MODELS, driveOptions, type Ablation, type MindModel } from '../mind/mind';
 import { OPTION_IDS } from '../mind/options';
-import { Simulation, type MindStore, type TrialMetrics } from '../sim/simulation';
+import { END_REASONS } from '../sim/observer';
+import { Simulation, type AgentTrialMetrics, type MindStore, type TrialMetrics } from '../sim/simulation';
 import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
 
@@ -22,6 +23,8 @@ export interface ExperimentConfig {
   mode: MindMode;
   /** 知能のモデル (v0.2 で追加。省略時・古いファイルは v0.1) */
   mindModel?: MindModel;
+  /** 研究用モデルの比較条件 (v0.2.0-dev.3 で追加) */
+  ablation?: Ablation;
   smell: boolean;
   trials: number;
   seed: number;
@@ -69,6 +72,8 @@ export interface ExperimentMeta {
     species: string;
     /** v0.2 で追加 */
     mindModel?: MindModel;
+    /** v0.2.0-dev.3 で追加: 無効にした機能 (研究用モデルのみ) */
+    ablated?: string[];
     learning: boolean;
     mode: string;
     smell: boolean;
@@ -98,6 +103,7 @@ export function buildMeta(cfg: ExperimentConfig, times: MetaTimes = {}): Experim
       scenarioName: scenario.name,
       species: cfg.species,
       mindModel: cfg.mindModel ?? 'v0.1',
+      ablated: ABLATION_KEYS.filter((k) => cfg.ablation?.[k] === false),
       learning: cfg.mode !== 'rule-only' && (cfg.mindModel ?? 'v0.1') === 'v0.1',
       mode: cfg.mode,
       smell: cfg.smell,
@@ -152,6 +158,7 @@ export function createSimulation(cfg: ExperimentConfig, trial: number, minds?: M
     species: cfg.species,
     mode: cfg.mode,
     mindModel: cfg.mindModel ?? 'v0.1',
+    ablation: cfg.ablation,
     smell: cfg.smell,
     minds,
     persistLongTerm: cfg.persistLongTerm,
@@ -216,6 +223,7 @@ export function parseSaved(json: unknown): { config: ExperimentConfig; result?: 
   if (!MIND_MODES.includes(config.mode)) throw new Error(`不明なモード: ${config.mode}`);
   if (config.species !== 'monkey' && config.species !== 'cat') throw new Error(`不明な種: ${config.species}`);
   if (!MIND_MODELS.includes(config.mindModel ?? 'v0.1')) throw new Error(`不明な知能モデル: ${config.mindModel}`);
+  driveOptions(config.mindModel ?? 'v0.1', config.ablation); // 研究用モデル以外に比較条件があれば例外
   return { config, result: o.kind === 'chimera-experiment' ? (o as ExperimentResult) : undefined };
 }
 
@@ -244,6 +252,22 @@ export function restoreMinds(snap: ExperimentResult['minds']): Map<string, MindS
   );
 }
 
+function observationCells(o: AgentTrialMetrics['observation']): string[] {
+  if (!o) return Array(2 + END_REASONS.length + 6).fill('');
+  const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
+  return [
+    o.movingShare.toFixed(4),
+    o.stationaryByAction.explore.toFixed(2),
+    ...END_REASONS.map((r) => String(o.endReasons[r])),
+    String(o.decisions),
+    o.argmaxRate.toFixed(4),
+    n(o.meanChosenProb),
+    n(o.memoryOptionProb),
+    String(o.reevaluations),
+    String(o.persistenceHolds),
+  ];
+}
+
 /** 1行 = 1試行 × 1個体 の CSV */
 export function toCSV(result: ExperimentResult): string {
   const head = [
@@ -253,6 +277,9 @@ export function toCSV(result: ExperimentResult): string {
     'recorded_at', 'app_version', 'git_commit',
     // v0.2.0 で末尾に追加
     'mind_model', ...OPTION_IDS.map((id) => `share_${id}`), 'mean_hunger', 'mean_fatigue', 'mean_curiosity',
+    // v0.2.0-dev.3 で末尾に追加 (行動の観察)
+    'ablated', 'moving_share', 'explore_stationary_s', ...END_REASONS.map((r) => `end_${r}`),
+    'decisions', 'argmax_rate', 'mean_chosen_prob', 'memory_option_prob', 'reevaluations', 'persistence_holds',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -264,6 +291,8 @@ export function toCSV(result: ExperimentResult): string {
         t.recordedAt ?? '', app?.version ?? '', app?.commit ?? '',
         a.mindModel ?? '', ...OPTION_IDS.map((id) => a.timeShare?.[id]?.toFixed(4) ?? ''),
         a.meanDrives?.hunger.toFixed(4) ?? '', a.meanDrives?.fatigue.toFixed(4) ?? '', a.meanDrives?.curiosity.toFixed(4) ?? '',
+        (result.meta?.conditions.ablated ?? []).join('|'),
+        ...observationCells(a.observation),
       ].join(','),
     ),
   );
