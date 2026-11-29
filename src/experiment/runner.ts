@@ -5,7 +5,7 @@ import type { LongTermSnapshot } from '../mind/memory';
 import { MIND_MODELS, type MindModel } from '../mind/mind';
 import { OPTION_IDS } from '../mind/options';
 import { Simulation, type MindStore, type TrialMetrics } from '../sim/simulation';
-import { APP_VERSION, BUILD_INFO, type BuildInfo } from './buildInfo';
+import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
 
 /** 保存ファイルの形式バージョン (アプリのバージョンと同じ値を書く。読込時は参照しない) */
@@ -56,6 +56,10 @@ export interface ExperimentMeta {
   startedAt: string | null;
   /** ファイルに保存した日時 */
   savedAt: string | null;
+  /** v0.2.0-dev.2 で追加: 実験に使った実験場の URL (クエリ・ハッシュを除く)。Node での実行では null */
+  site?: string | null;
+  /** v0.2.0-dev.2 で追加: 実験場の種類 (stable / main / preview / dev) */
+  channel?: Channel | null;
   /** 基本の乱数シード (各試行のシードは trials[].seed) */
   seed: number;
   /** 実験条件の要約 */
@@ -75,6 +79,9 @@ export interface ExperimentMeta {
 export interface MetaTimes {
   startedAt?: string | null;
   savedAt?: string | null;
+  /** 実験場の URL (画面側で渡す) */
+  site?: string | null;
+  channel?: Channel | null;
 }
 
 export function buildMeta(cfg: ExperimentConfig, times: MetaTimes = {}): ExperimentMeta {
@@ -83,6 +90,8 @@ export function buildMeta(cfg: ExperimentConfig, times: MetaTimes = {}): Experim
     app: { ...BUILD_INFO },
     startedAt: times.startedAt ?? null,
     savedAt: times.savedAt ?? null,
+    site: times.site ?? null,
+    channel: times.channel ?? null,
     seed: cfg.seed,
     conditions: {
       scenarioId: cfg.scenarioId,

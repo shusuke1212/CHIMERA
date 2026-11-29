@@ -1,10 +1,7 @@
-import { spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { APP_VERSION, BUILD_INFO } from '../src/experiment/buildInfo';
+import { describe, expect, it } from 'vitest';
+import { APP_VERSION, BUILD_INFO, channelFromPath } from '../src/experiment/buildInfo';
 import {
   DEFAULT_CONFIG,
   buildResult,
@@ -37,6 +34,11 @@ describe('build info and experiment metadata', () => {
     });
     expect(typeof withTimes.meta!.app.commit).toBe('string');
     expect(conditionsFile(cfg).meta?.seed).toBe(9);
+    // v0.2.0-dev.2: 実験場の URL とチャンネル
+    const withSite = buildResult(cfg, r.trials, new Map(), { site: 'https://example.test/CHIMERA/stable/' });
+    expect(withSite.meta?.site).toBe('https://example.test/CHIMERA/stable/');
+    expect(withSite.meta?.channel).toBeNull();
+    expect(buildResult(cfg, r.trials, new Map(), { channel: 'stable' }).meta?.channel).toBe('stable');
   });
 
   it('appends new CSV columns after the existing ones', () => {
@@ -76,46 +78,12 @@ describe('compatibility with v0.1.0 files', () => {
   });
 });
 
-describe('backup server (distribution/serve.mjs)', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chimera-serve-'));
-  let proc: ReturnType<typeof spawn>;
-  let base = '';
-  const get = (path: string) =>
-    new Promise<{ status: number; body: string }>((ok, ng) => {
-      const u = new URL(base);
-      request({ host: u.hostname, port: u.port, path, method: 'GET' }, (res) => {
-        let body = '';
-        res.on('data', (d) => (body += d));
-        res.on('end', () => ok({ status: res.statusCode ?? 0, body }));
-      })
-        .on('error', ng)
-        .end();
-    });
-
-  beforeAll(async () => {
-    copyFileSync(join(__dirname, '..', 'distribution', 'serve.mjs'), join(dir, 'serve.mjs'));
-    writeFileSync(join(dir, 'CHIMERA.html'), '<!doctype html><title>t</title>');
-    writeFileSync(join(dir, 'secret.json'), '{}');
-    proc = spawn(process.execPath, ['serve.mjs', '28765'], { cwd: dir });
-    base = await new Promise<string>((ok) =>
-      proc.stdout!.on('data', (d: Buffer) => {
-        const m = /http:\/\/127\.0\.0\.1:\d+\//.exec(d.toString());
-        if (m) ok(m[0]);
-      }),
-    );
-  });
-  afterAll(() => proc?.kill());
-
-  it('listens only on 127.0.0.1 and serves CHIMERA.html at /', async () => {
-    expect(base.startsWith('http://127.0.0.1:')).toBe(true);
-    const r = await get('/');
-    expect(r.status).toBe(200);
-    expect(r.body).toContain('<title>t</title>');
-  });
-
-  it('refuses paths outside the folder and non-allowed files', async () => {
-    expect((await get('/../package.json')).status).toBe(404);
-    expect((await get('/%2e%2e/package.json')).status).toBe(404);
-    expect((await get('/secret.json')).status).toBe(404);
+describe('channel from URL', () => {
+  it('detects which lab the page is served from', () => {
+    expect(channelFromPath('/CHIMERA/stable/')).toBe('stable');
+    expect(channelFromPath('/CHIMERA/versions/v0.2.0/index.html')).toBe('stable');
+    expect(channelFromPath('/CHIMERA/main/')).toBe('main');
+    expect(channelFromPath('/CHIMERA/preview/pr-12/')).toBe('preview');
+    expect(channelFromPath('/')).toBe('dev');
   });
 });

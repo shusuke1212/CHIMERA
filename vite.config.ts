@@ -3,64 +3,25 @@ import { readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 
 /**
- * 配布用ビルド: 成果物を CHIMERA.html 1ファイルにまとめる。
+ * 実験場 (GitHub Pages) 用のビルド。複数ファイル構成。
  *
- * - JS と CSS を HTML に埋め込む。ブラウザは file:// で開いたページから
- *   別ファイルの JS/CSS を読み込めない (CORS) ため、ダブルクリック起動にはこれが必要。
- * - Content-Security-Policy で外部への通信をブラウザ側で禁止する。
+ * - 外部への通信はブラウザ側で禁止する (Content-Security-Policy)。読み込めるのは同じサイトのファイルだけ。
+ * - ビルド結果に外部 URL の読み込みが残っていればビルドを失敗させる。
+ * - ビルド情報を version.json として出力する (入口ページ・デプロイの組み立てで使う)。
  */
 const CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
-  'img-src data: blob:',
-  "connect-src 'none'",
+  "script-src 'self'",
+  // 画面の一部で style 属性を使うため。スクリプトの実行は許可しない
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "worker-src 'self'",
   "font-src 'none'",
-  "worker-src 'none'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ');
-
-function singleFileHtml(): Plugin {
-  return {
-    name: 'chimera-single-file',
-    apply: 'build',
-    enforce: 'post',
-    generateBundle(_options, bundle) {
-      const html = Object.values(bundle).find((f) => f.type === 'asset' && f.fileName.endsWith('.html'));
-      if (!html || html.type !== 'asset') throw new Error('index.html not found in bundle');
-      let source = String(html.source);
-
-      for (const file of Object.values(bundle)) {
-        if (file.type === 'chunk') {
-          const tag = new RegExp(`<script type="module" crossorigin src="\\./${file.fileName}"></script>\\s*`);
-          if (!tag.test(source)) throw new Error(`script tag for ${file.fileName} not found`);
-          // HTML パーサーが途中で script を閉じないよう、JS としては同じ意味の表記に置き換える
-          const code = file.code.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
-          source = source.replace(tag, '');
-          source = source.replace('</body>', () => `  <script type="module">${code}</script>\n  </body>`);
-          delete bundle[file.fileName];
-        } else if (file.fileName.endsWith('.css')) {
-          const tag = new RegExp(`<link rel="stylesheet" crossorigin href="\\./${file.fileName}">`);
-          if (!tag.test(source)) throw new Error(`stylesheet link for ${file.fileName} not found`);
-          source = source.replace(tag, () => `<style>${String(file.source)}</style>`);
-          delete bundle[file.fileName];
-        }
-      }
-      source = source.replace('<meta charset="UTF-8" />', () => `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`);
-
-      if (/<script[^>]+src=|<link[^>]+rel="(stylesheet|modulepreload)"/.test(source)) {
-        throw new Error('external script/stylesheet reference remains in CHIMERA.html');
-      }
-      const rest = Object.keys(bundle).filter((k) => k !== html.fileName);
-      if (rest.length) throw new Error(`unexpected extra build outputs: ${rest.join(', ')}`);
-
-      html.source = source;
-      html.fileName = 'CHIMERA.html';
-    },
-  };
-}
 
 function gitCommit(): string {
   if (process.env.CHIMERA_COMMIT) return process.env.CHIMERA_COMMIT;
@@ -73,27 +34,52 @@ function gitCommit(): string {
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
 
-export default defineConfig(({ command }) => ({
-  base: './',
-  server: { host: true },
-  define: {
-    // ビルド情報 (src/experiment/buildInfo.ts が読む)。dev サーバーとテストでも定義される
-    __CHIMERA_BUILD__: JSON.stringify({
-      version: pkg.version,
-      commit: gitCommit(),
-      builtAt: command === 'build' ? new Date().toISOString() : null,
-    }),
-  },
-  build: {
-    chunkSizeWarningLimit: 1000,
-    cssCodeSplit: false,
-    modulePreload: false,
-    assetsInlineLimit: Number.MAX_SAFE_INTEGER,
-    rollupOptions: { output: { inlineDynamicImports: true } },
-  },
-  plugins: [singleFileHtml()],
-  test: {
-    include: ['tests/**/*.test.ts'],
-    environment: 'node',
-  },
-}));
+function siteBuild(info: Record<string, unknown>): Plugin {
+  return {
+    name: 'chimera-site',
+    apply: 'build',
+    enforce: 'post',
+    transformIndexHtml(html) {
+      return html.replace(
+        '<meta charset="UTF-8" />',
+        () => `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`,
+      );
+    },
+    generateBundle(_options, bundle) {
+      for (const file of Object.values(bundle)) {
+        if (file.type !== 'asset' || !file.fileName.endsWith('.html')) continue;
+        const html = String(file.source);
+        const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
+        const external = refs.filter((r) => !r.startsWith('./') && !r.startsWith('data:'));
+        if (external.length) throw new Error(`external or absolute reference in ${file.fileName}: ${external.join(', ')}`);
+      }
+      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify(info, null, 2) + '\n' });
+    },
+  };
+}
+
+export default defineConfig(({ command }) => {
+  // どの実験場 (stable / main / preview) で使うかはビルドに埋め込まない。
+  // 同じビルドを main で確認し、そのまま安定版として公開できるようにするため (画面側で URL から判定する)
+  const info = {
+    name: 'CHIMERA',
+    version: pkg.version,
+    commit: gitCommit(),
+    builtAt: command === 'build' ? new Date().toISOString() : null,
+  };
+  return {
+    // サブパス (/CHIMERA/stable/ など) のどこに置いても動くように相対パスにする
+    base: './',
+    server: { host: true },
+    define: {
+      // ビルド情報 (src/experiment/buildInfo.ts が読む)。dev サーバーとテストでも定義される
+      __CHIMERA_BUILD__: JSON.stringify({ version: info.version, commit: info.commit, builtAt: info.builtAt }),
+    },
+    build: { chunkSizeWarningLimit: 1000 },
+    plugins: [siteBuild(info)],
+    test: {
+      include: ['tests/**/*.test.ts'],
+      environment: 'node',
+    },
+  };
+});

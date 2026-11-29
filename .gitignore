@@ -5,4 +5,4 @@ results/
 .DS_Store
 .vite/
 e2e-output/
-release/
+_site/

@@ -8,14 +8,16 @@
 
 ## 使う人へ (インストール不要)
 
-1. 安定版の ZIP をダウンロードする: [Releases](https://github.com/shusuke1212/CHIMERA/releases/latest)
-   (開発途中の確認用は [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md))
-2. ZIP を右クリック →「すべて展開」
-3. 展開したフォルダの **`CHIMERA.html` をダブルクリック** (Chrome または Edge で開く)
+**https://shusuke1212.github.io/CHIMERA/** を Chrome または Edge で開く。
 
-- npm・Node.js・Vite は不要。インターネット接続も不要で、実験中に外部と通信しない
-- Windows のセキュリティ設定の変更は不要
-- 直接開けない環境では、同梱の予備サーバーを使う (`node serve.mjs`。通常は不要)
+| URL | 用途 |
+| --- | --- |
+| [/CHIMERA/stable/](https://shusuke1212.github.io/CHIMERA/stable/) | 正式な実験場 (最新の安定版) |
+| [/CHIMERA/main/](https://shusuke1212.github.io/CHIMERA/main/) | 承認済みの最新版 (未リリース) |
+| [/CHIMERA/versions/](https://shusuke1212.github.io/CHIMERA/) | 過去の安定版 (再現実験用。入口ページから選ぶ) |
+
+- npm・Node.js・管理者権限・Windows のセキュリティ設定の変更は不要
+- 実験データはブラウザの中だけで扱い、外部に送信しない。必要なデータは画面から書き出して保存する
 
 ## 画面の使い方
 
@@ -43,7 +45,7 @@
 
 ## 開発する人へ
 
-開発環境 (npm・Vite・テスト) と利用環境は分かれている。ビルドは GitHub Actions で行い、利用者は成果物の `CHIMERA.html` だけを使う。
+開発環境 (npm・Vite・テスト) と利用環境は分かれている。ビルド・テスト・公開は GitHub Actions で行い、利用者は GitHub Pages の URL を開く。
 開発は Node.js が自由に動く環境 (Claude Code のクラウド環境・CI など) で行う。
 
 ```bash
@@ -51,15 +53,16 @@ npm install
 npm run dev          # 開発サーバー
 npm run typecheck    # 型チェック
 npm test             # 単体テスト
-npm run build        # dist/CHIMERA.html (単一ファイル) を作る
-npm run package      # release/CHIMERA-v<版>-<コミット>/ に配布フォルダを作る
-npm run e2e -- --file release/<フォルダ>/CHIMERA.html   # 配布物を直接開いて自動確認
+npm run build        # dist/ にビルド (複数ファイル)
+npm run pages:assemble -- --main dist --releases <Release を展開したフォルダ> --out _site   # 公開サイトを組み立てる
+npm run e2e -- --site _site --path main/            # 組み立てたサイトを http://127.0.0.1/CHIMERA/ で配信して自動確認
 npm run experiment -- --verify                       # 再現性の確認 (ヘッドレス)
 ```
 
 ## ドキュメント
 
-- [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) — 配布物の作り方・取得方法・技術的な制約
+- [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) — 公開 URL・データの扱い・公開の流れ
+- [docs/DESIGN_PAGES.md](docs/DESIGN_PAGES.md) — GitHub Pages の実験場の設計 (セキュリティ・保存の設計を含む)
 - [docs/MANUAL_TEST.md](docs/MANUAL_TEST.md) — Windows / Chrome / Edge での手動確認手順
 - [docs/SPEC_v0.1.md](docs/SPEC_v0.1.md) — 初回実装の範囲・未実装・既知の問題
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — モジュール構成とデータの流れ

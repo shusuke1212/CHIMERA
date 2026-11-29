@@ -1,0 +1,122 @@
+name: Pages
+
+# GitHub Pages の実験場を公開する。
+#   /CHIMERA/            入口ページ
+#   /CHIMERA/stable/     最新の安定版 (最新の Release)
+#   /CHIMERA/versions/   すべての安定版 (Release の成果物をそのまま置く。変更しない)
+#   /CHIMERA/main/       承認済みの最新版 (main。CI が合格したコミット)
+# 公開サイトはデプロイのたびに全体を置き換えるので、毎回すべてを組み立て直す。
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# デプロイは常に 1 つずつ。実行中のデプロイは止めずに待つ (待っている間に来たものは最新の 1 つだけ残る)
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # main への push で CI が合格したとき、または手動実行 (Release 登録後など)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.target.outputs.commit }}
+    steps:
+      - id: target
+        run: echo "commit=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.commit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        env:
+          CHIMERA_COMMIT: ${{ steps.target.outputs.commit }}
+      - name: Fetch published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-releases.sh releases
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Fetch the currently published version list
+        run: |
+          if curl -fsSL "${{ steps.pages.outputs.base_url }}/versions.json" -o previous-versions.json; then
+            echo "found previous versions.json"
+          else
+            echo "no previous deployment"; rm -f previous-versions.json
+          fi
+      - name: Assemble site (fails if a published version changed)
+        run: |
+          prev=""
+          if [ -f previous-versions.json ]; then prev="--previous previous-versions.json"; fi
+          npm run pages:assemble -- --main dist --releases releases --out _site $prev
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # 公開された URL を Windows 上の Chrome / Edge で確認する
+  verify:
+    needs: [build, deploy]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, msedge]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Wait until the new deployment is served
+        shell: bash
+        run: |
+          base="${{ needs.deploy.outputs.url }}"
+          want="${{ needs.build.outputs.commit }}"
+          for i in $(seq 1 30); do
+            got=$(curl -fsSL "${base}main/version.json?t=$(date +%s)" | jq -r .commit || true)
+            if [ "$got" = "$want" ]; then echo "served: $got"; exit 0; fi
+            echo "waiting ($got != $want)"; sleep 10
+          done
+          echo "deployment not visible after 5 minutes"; exit 1
+      - run: npm run e2e -- --browser ${{ matrix.browser }} --url ${{ needs.deploy.outputs.url }} --landing
+      - run: npm run e2e -- --browser ${{ matrix.browser }} --url ${{ needs.deploy.outputs.url }}main/
+      - run: npm run e2e -- --browser ${{ matrix.browser }} --url ${{ needs.deploy.outputs.url }}stable/ --legacy
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-screenshots-${{ matrix.browser }}
+          path: e2e-output/

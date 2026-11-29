@@ -15,7 +15,7 @@
 - `npm run typecheck` / `npm test` / `npm run build` — 変更後は必ず 3 つとも通す (CI と同じ)
 - `npm run e2e` — ブラウザ操作の自動確認。画面や操作を変えたら実行する
 - `npm run experiment -- --verify` — 再現性の確認
-- `npm run build && npm run package` — 配布物 (`release/CHIMERA-v…/`) を作る。`npm run e2e -- --file <その中の CHIMERA.html>` で直接起動を確認
+- `npm run build` → `npm run pages:assemble -- --main dist --releases <dir> --out _site` → `npm run e2e -- --site _site --path main/` — 公開サイトと同じ構成で確認
 
 ## 設計原則 (指示書 3 章) と、コード上での守り方
 
@@ -33,18 +33,18 @@
 - **外部通信なし。** 実行時に外部サービスへ通信しない。
 - **種の差はパラメータで表す** (`src/species/profiles.ts`)。種ごとの if 分岐をロジックに散らさない。
 
-## 配布物の約束 (docs/DISTRIBUTION.md)
+## 公開の約束 (docs/DESIGN_PAGES.md, docs/DISTRIBUTION.md)
 
-利用者の Windows PC ではアプリケーション制御により npm・Vite が動かない。利用者は `CHIMERA.html` をダブルクリックするだけ、を守る。
+利用者は Windows の Chrome / Edge で **GitHub Pages の URL を開くだけ**。npm・Node.js・管理者権限・セキュリティ設定の変更を求めない。
 
-- 成果物は **`CHIMERA.html` 単体で起動** できること。JS・CSS・画像などを外部ファイルから読み込まない (ビルドプラグインが検査して失敗させる)。
-- **外部通信をしない。** CSP (`vite.config.ts`) を緩める変更は、理由を説明して確認を取ってから行う。
-- 利用者に npm・Node.js・セキュリティ設定の変更を求めない。配布物に `.exe` `.bat` `.ps1` を入れない。
-- 予備サーバー `distribution/serve.mjs` は Node 標準機能のみ・`127.0.0.1` のみ。通常の利用手順には含めない。
-- 保存形式に項目を足すときは任意項目にし、古いファイル (`tests/fixtures/`) が読めることをテストで保つ。
-- バージョンを上げるときは `package.json` と `src/experiment/buildInfo.ts` の `APP_VERSION` を揃える (テストで検査)。
-- GitHub Releases の作成・タグ付けは、明示的な指示があるまで行わない。登録は `release.yml` (手動実行) で、実機確認済みの artifact をそのまま添付する。
-- 動作確認用の成果物はバージョン番号で区別する。PR ごとに `package.json` と `APP_VERSION` を上げる (開発版は `0.2.0-dev.1` のような形)。成果物名は `CHIMERA-v<版>-<コミット7桁>`。
+- 実験場: `/CHIMERA/stable/` (正式・Release のみが更新)、`/CHIMERA/versions/vX.Y.Z/` (過去の安定版・**変更しない**)、`/CHIMERA/main/` (承認済みの最新)。P2 の preview は承認まで作らない。
+- **未承認の版を正式な実験場に反映しない。** `/stable/` は `release.yml` だけが更新する。
+- **外部通信をしない。** CSP (`vite.config.ts`) は `'self'` のみ。緩める変更は理由を説明して確認を取ってから行う。ブラウザ側にトークンなどの秘密情報を置かない。
+- 公開した版はビルドし直さず、Release の成果物をそのまま置く。`versions.json` の SHA-256 で変更を検出してデプロイを止める。
+- デプロイは `pages.yml` だけ (`main` 上のワークフロー、`concurrency: pages`)。
+- 実験記録の `meta` に、バージョン・コミット・実験日時・シード・条件・実験場の URL と種類を保つ。保存形式に項目を足すときは任意項目にし、古いファイル (`tests/fixtures/`) が読めることをテストで保つ。
+- バージョンを上げるときは `package.json` と `src/experiment/buildInfo.ts` の `APP_VERSION` を揃える (テストで検査)。PR ごとに上げる (開発版は `0.2.0-dev.2` のような形)。
+- GitHub Releases の作成・タグ付けは、明示的な指示があるまで行わない。
 
 ## 変更の進め方
 
@@ -53,7 +53,7 @@
 - 指標を増やすときは `AgentTrialMetrics` と `toCSV` を両方更新する。
 - 変更は専用ブランチで行い、PR を作って報告する。**実機確認と承認が完了するまで main にマージしない。**
 - 次期開発 (本能と欲求) の設計は `docs/DESIGN_v0.2.md`。**v0.1.1 の心 (`src/mind/brain.ts`) は比較基準として変えない** (`tests/baseline.test.ts` の指紋で検査)。
-- v0.2 の段階 (E2 以降) は、指示があるまで実装しない。
+- v0.2 の段階 (E2 以降)、Pages の P2・P3、v0.3 (S0 以降) は、指示があるまで実装しない。
 
 ## 報告の決まり
 
@@ -62,10 +62,10 @@
 1. バージョン番号
 2. 今回の変更内容
 3. 自動テスト結果
-4. 動作確認用 ZIP のダウンロード URL (CI の実行概要に出る artifact の直接リンク。GitHub へのログインが必要)
+4. 実機確認の URL (GitHub Pages の公開 URL が正式な確認対象。P2 までは merge 後の `/main/`)
 5. 実機で確認すべき具体的な項目
 6. PR の URL
 
-利用者は ZIP をダウンロード・展開し、`CHIMERA.html` を開いて確認する。
+利用者は Windows の Chrome / Edge で公開 URL を開いて確認する。
 - 挙動を変える変更では、変更前後で `npm run experiment` を同じシードで回し、要約と指紋の差をコミットメッセージに書く。
 - UI の文言は日本語。識別子は英語、コメントは日本語で可。

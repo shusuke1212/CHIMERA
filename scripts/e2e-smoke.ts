@@ -1,16 +1,16 @@
 /**
- * ブラウザでの動作確認 (完了条件のスモークテスト)。
- *   npm run e2e                                   … 開発サーバー + Playwright の Chromium
- *   npm run e2e -- --browser chrome               … インストール済みの Google Chrome
- *   npm run e2e -- --browser msedge               … インストール済みの Microsoft Edge
- *   npm run e2e -- --file release/X/CHIMERA.html  … 配布物の HTML を file:// で直接開く (ダブルクリック起動と同じ)
- *   npm run e2e -- --serve release/X              … 配布物の予備サーバー (serve.mjs) 経由で開く
- * 実際に画面を操作して確認する。スクリーンショットは e2e-output/ に保存。
+ * ブラウザでの動作確認 (完了条件のスモークテスト)。実際に画面を操作する。
+ *   npm run e2e                                         … 開発サーバー + Playwright の Chromium
+ *   npm run e2e -- --browser chrome|msedge              … インストール済みの Chrome / Edge を使う
+ *   npm run e2e -- --site _site --path main/            … 組み立てた公開サイトを http://127.0.0.1/CHIMERA/ で配信して確認
+ *   npm run e2e -- --url https://.../CHIMERA/main/      … 公開中の GitHub Pages を確認
+ *   --legacy   v0.1.1 など過去の版: 起動と基本動作だけを確認する
+ *   --landing  入口ページ: 各版へのリンクが開けることを確認する
+ * スクリーンショットは e2e-output/ に保存。
  */
-import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { createServer as createHttpServer } from 'node:http';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, normalize, resolve } from 'node:path';
 import { chromium, type Page } from 'playwright';
 
 type Snap = {
@@ -33,11 +33,16 @@ const opt = (name: string) => {
   const k = process.argv.indexOf(`--${name}`);
   return k >= 0 ? process.argv[k + 1] : undefined;
 };
+const flag = (name: string) => process.argv.includes(`--${name}`);
 const channel = opt('browser');
-const filePath = opt('file');
-const serveDir = opt('serve');
-const mode = filePath ? 'file' : serveDir ? 'serve' : 'dev';
-const label = `${channel ?? 'chromium'}-${mode}`;
+const siteDir = opt('site');
+const sitePath = opt('path') ?? '';
+const remoteUrl = opt('url');
+const legacy = flag('legacy');
+const landing = flag('landing');
+const mode = remoteUrl ? 'url' : siteDir ? 'site' : 'dev';
+const what = landing ? 'landing' : legacy ? 'legacy' : 'full';
+const label = `${channel ?? 'chromium'}-${mode}-${what}${sitePath ? '-' + sitePath.replace(/[^a-z0-9.]+/gi, '_') : ''}`;
 const outDir = 'e2e-output';
 mkdirSync(outDir, { recursive: true });
 
@@ -49,22 +54,42 @@ const check = (name: string, ok: boolean, detail = '') => {
 const snap = (page: Page) => page.evaluate(() => (window as unknown as { chimera: { debugSnapshot(): Snap } }).chimera.debugSnapshot());
 const click = (page: Page, text: string) => page.getByRole('button', { name: text, exact: true }).click();
 
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+/** 公開サイトと同じパス構成 (/CHIMERA/...) で静的ファイルを配信する (GitHub Pages の代わり) */
+async function serveSite(dir: string): Promise<{ base: string; close: () => Promise<void> }> {
+  const root = resolve(dir);
+  const server = createHttpServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://localhost');
+    if (!u.pathname.startsWith('/CHIMERA/')) return void res.writeHead(404).end();
+    let p = normalize(join(root, decodeURIComponent(u.pathname.slice('/CHIMERA/'.length))));
+    if (!p.startsWith(root)) return void res.writeHead(404).end();
+    try {
+      if (statSync(p).isDirectory()) p = join(p, 'index.html');
+      res.writeHead(200, { 'Content-Type': MIME[extname(p)] ?? 'application/octet-stream' });
+      res.end(readFileSync(p));
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  const port = (server.address() as { port: number }).port;
+  return { base: `http://127.0.0.1:${port}/CHIMERA/`, close: () => new Promise((ok) => server.close(() => ok())) };
+}
+
 /** 起動方法ごとにページの URL を用意する */
 async function openTarget(): Promise<{ url: string; close: () => Promise<void> }> {
-  if (filePath) return { url: pathToFileURL(resolve(filePath)).href, close: async () => {} };
-  if (serveDir) {
-    const proc: ChildProcess = spawn(process.execPath, ['serve.mjs', '18765'], { cwd: resolve(serveDir) });
-    const url = await new Promise<string>((ok, ng) => {
-      const t = setTimeout(() => ng(new Error('serve.mjs did not start')), 10000);
-      proc.stdout!.on('data', (d: Buffer) => {
-        const m = /http:\/\/127\.0\.0\.1:\d+\//.exec(d.toString());
-        if (m) {
-          clearTimeout(t);
-          ok(m[0]);
-        }
-      });
-    });
-    return { url, close: async () => void proc.kill() };
+  if (remoteUrl) return { url: remoteUrl, close: async () => {} };
+  if (siteDir) {
+    const s = await serveSite(siteDir);
+    return { url: s.base + sitePath, close: s.close };
   }
   const { createServer } = await import('vite');
   const server = await createServer({ server: { port: 5199, strictPort: false }, logLevel: 'error' });
@@ -81,17 +106,32 @@ try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, acceptDownloads: true });
   const errors: string[] = [];
   const external: string[] = [];
-  const origin = mode === 'dev' ? new URL(url).origin : mode === 'serve' ? new URL(url).origin : null;
+  const origin = new URL(url).origin;
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   page.on('response', (r) => r.status() >= 400 && errors.push(`HTTP ${r.status()} ${r.url()}`));
-  // 外部通信の監視: 許すのは file:/data:/blob: と、サーバー方式なら自分自身だけ
+  // 外部通信の監視: 許すのは data:/blob: と、同じサイト (オリジン) だけ
   page.on('request', (r) => {
     const u = r.url();
-    if (/^(file|data|blob):/.test(u)) return;
-    if (origin && u.startsWith(origin)) return;
+    if (/^(data|blob):/.test(u)) return;
+    if (u.startsWith(origin + '/')) return;
     external.push(u);
   });
+
+  if (landing) {
+    await page.goto(url);
+    const links = await page.evaluate(() => [...document.querySelectorAll('a[href^="./"]')].map((a) => (a as HTMLAnchorElement).href));
+    check('入口ページに安定版・最新版・過去の版へのリンクがある', links.some((l) => l.endsWith('/stable/')) && links.some((l) => l.endsWith('/main/')) && links.some((l) => /\/versions\/v\d/.test(l)), `${links.length} 件`);
+    for (const l of links) {
+      const r = await page.request.get(l);
+      check(`リンク先が開ける: ${l.slice(origin.length)}`, r.ok(), String(r.status()));
+    }
+    await page.screenshot({ path: `${outDir}/${label}.png` });
+    check('外部への通信が発生しない', external.length === 0, external.slice(0, 3).join(' | '));
+    check('コンソールエラーがない', errors.length === 0, errors.join(' | '));
+    throw new Error('__done__');
+  }
+
   await page.goto(url);
   await page.waitForFunction(() => 'chimera' in window, null, { timeout: 20000 });
   await page.waitForTimeout(500);
@@ -103,6 +143,19 @@ try {
   });
   check('3D 施設 (WebGL キャンバス) が表示される', !!gl && gl.w > 0 && gl.h > 0, gl ? `${gl.w}x${gl.h}` : 'canvas なし');
   await page.screenshot({ path: `${outDir}/${label}-1-initial.png` });
+
+  if (legacy) {
+    await click(page, '▶ 開始');
+    await page.waitForTimeout(2500);
+    const lt = await snap(page);
+    check('過去の版: 開始で実験時間が進む', lt.time > 0, `${lt.time.toFixed(1)}s`);
+    await click(page, '再現性を確認');
+    await page.waitForTimeout(500);
+    check('過去の版: 再現性の確認が一致する', (await snap(page)).info.startsWith('✓'));
+    check('外部への通信が発生しない', external.length === 0, external.slice(0, 3).join(' | '));
+    check('コンソールエラーがない', errors.length === 0, errors.join(' | '));
+    throw new Error('__done__');
+  }
 
   // 2. 開始 → 時間が進み、実験体が移動する
   const s0 = await snap(page);
@@ -203,12 +256,18 @@ try {
 
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
-    check('外部通信を禁止する CSP が設定されている', /connect-src 'none'/.test(csp) && /default-src 'none'/.test(csp));
-    const externalRefs = await page.evaluate(() => document.querySelectorAll('script[src], link[rel=stylesheet]').length);
-    check('JS・CSS を外部ファイルから読み込んでいない', externalRefs === 0, `${externalRefs} 件`);
+    check('外部通信を禁止する CSP が設定されている', /default-src 'none'/.test(csp) && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp));
+    const refs = await page.evaluate(() =>
+      [...document.querySelectorAll('script[src], link[href]')].map((e) => (e as HTMLScriptElement).src || (e as HTMLLinkElement).href),
+    );
+    const outside = refs.filter((r) => !r.startsWith('data:') && !r.startsWith(origin + '/'));
+    check('JS・CSS を同じサイトからだけ読み込んでいる', outside.length === 0, outside.join(' | '));
+    check('記録に実験場の URL が入る', typeof meta.site === 'string' && url.startsWith(meta.site), String(meta.site));
   }
   check('外部への通信が発生しない', external.length === 0, external.slice(0, 3).join(' | '));
   check('コンソールエラーがない', errors.length === 0, errors.join(' | '));
+} catch (e) {
+  if ((e as Error).message !== '__done__') throw e;
 } finally {
   await browser.close();
   await target.close();

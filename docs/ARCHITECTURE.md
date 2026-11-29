@@ -22,8 +22,7 @@ src/
   experiment/  施設定義・実験条件・試行の実行・保存形式・CSV・ビルド情報
   render/      Three.js 描画 (状態を読むだけ)
   ui/          観察画面と実行制御
-distribution/  配布物に同梱するファイル (README.txt・予備サーバー serve.mjs)
-scripts/       ヘッドレス実験 (Node)・ブラウザ自動確認 (Playwright)・配布フォルダ作成
+scripts/       ヘッドレス実験 (Node)・ブラウザ自動確認 (Playwright)・公開サイトの組み立て
 tests/         Vitest (アーキテクチャ規約の検査を含む)
 ```
 
@@ -99,8 +98,8 @@ v0.1.1 から、各ファイルに `meta` (アプリのバージョン・コミ�
 
 ## ビルドと配布
 
-`npm run build` は JS・CSS を埋め込んだ単一ファイル `dist/CHIMERA.html` を出力する (`vite.config.ts` のプラグイン)。
-詳細は [DISTRIBUTION.md](DISTRIBUTION.md)。
+`npm run build` は `dist/` に複数ファイルで出力する (CSP の付与と外部参照の検査は `vite.config.ts` のプラグイン)。
+GitHub Pages への公開は [DESIGN_PAGES.md](DESIGN_PAGES.md)。
 
 ## 拡張の入口 (追加指示があってから)
 
