@@ -14,7 +14,7 @@ import {
   type ExperimentConfig,
   type TrialRecord,
 } from '../experiment/runner';
-import { BUILD_INFO, shortCommit } from '../experiment/buildInfo';
+import { BUILD_INFO, CHANNEL_LABELS, channelFromPath, shortCommit } from '../experiment/buildInfo';
 import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
@@ -33,6 +33,9 @@ const deg = (r: number) => `${((r * 180) / Math.PI).toFixed(0)}°`;
 const xz = (p: { x: number; z: number }) => `(${p.x.toFixed(1)}, ${p.z.toFixed(1)})`;
 /** 実験日時の記録用 (画面側でのみ時計を使う。シミュレーションには渡さない) */
 const nowIso = () => new Date().toISOString();
+/** 実験場の URL (記録用)。クエリとハッシュは含めない */
+const siteUrl = () => (typeof location === 'undefined' ? null : `${location.origin}${location.pathname}`);
+const CHANNEL = channelFromPath(typeof location === 'undefined' ? '' : location.pathname);
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text = '') => {
   const e = document.createElement(tag);
@@ -297,7 +300,8 @@ export class LabApp {
       return c;
     };
 
-    const build = `v${BUILD_INFO.version} (${shortCommit(BUILD_INFO.commit)})`;
+    const channel = CHANNEL_LABELS[CHANNEL];
+    const build = `v${BUILD_INFO.version} (${shortCommit(BUILD_INFO.commit)}) · ${channel}`;
     p.append(el('h1', {}, 'CHIMERA LAB'), el('div', { class: 'sub' }, `${build} — 仮想動物の知覚・探索 観察施設`));
 
     // 実験条件
@@ -635,7 +639,7 @@ export class LabApp {
         out[model].push(t.agents[0]);
         await new Promise((r) => setTimeout(r, 0));
       }
-      const c = toCSV(buildResult(cfg, trials, minds, { startedAt: this.startedAt, savedAt: nowIso() })).trimEnd().split('\n');
+      const c = toCSV(buildResult(cfg, trials, minds, { startedAt: this.startedAt, savedAt: nowIso(), site: siteUrl(), channel: CHANNEL })).trimEnd().split('\n');
       csv.push(...(csv.length ? c.slice(1) : c));
     }
     this.busy = false;
@@ -763,7 +767,7 @@ export class LabApp {
     let body: string;
     let name: string;
     const tag = `${this.cfg.scenarioId}_${this.cfg.species}_seed${this.cfg.seed}`;
-    const times = { startedAt: this.startedAt, savedAt: nowIso() };
+    const times = { startedAt: this.startedAt, savedAt: nowIso(), site: siteUrl(), channel: CHANNEL };
     if (kind === 'conditions') {
       body = JSON.stringify(conditionsFile(this.cfg, times), null, 2);
       name = `chimera_conditions_${tag}.json`;

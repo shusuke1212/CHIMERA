@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   # 成果物に記録するコミット ID (PR では PR の先頭コミット)
   CHIMERA_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -29,12 +32,12 @@ jobs:
       - name: Reproducibility check
         run: npm run experiment -- --verify
 
-  # 配布物を作る: CHIMERA.html 単体 + README.txt / VERSION.txt / serve.mjs
-  # artifact は開発途中の動作確認用 (Actions の画面から ZIP でダウンロードできる)
-  package:
+  # アプリのビルドと、公開サイト全体の組み立て (GitHub Pages と同じ構成)
+  site:
     runs-on: ubuntu-latest
     outputs:
-      name: ${{ steps.pkg.outputs.name }}
+      app: ${{ steps.names.outputs.app }}
+      site: ${{ steps.names.outputs.site }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,28 +46,33 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - id: pkg
-        run: npm run package
-      - id: upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pkg.outputs.name }}
-          path: ${{ steps.pkg.outputs.dir }}
-          if-no-files-found: error
-      - name: Summary (download link)
-        shell: bash
+      - id: names
         run: |
-          {
-            echo "## 動作確認用 ZIP: ${{ steps.pkg.outputs.name }}"
-            echo ""
-            echo "[${{ steps.pkg.outputs.name }}.zip をダウンロード](${{ steps.upload.outputs.artifact-url }}) (GitHub へのログインが必要)"
-            echo ""
-            echo "展開して CHIMERA.html を開く。"
-          } >> "$GITHUB_STEP_SUMMARY"
+          v=$(jq -r .version dist/version.json)
+          c=$(jq -r .commit dist/version.json | cut -c1-7)
+          echo "app=CHIMERA-v$v-$c" >> "$GITHUB_OUTPUT"
+          echo "site=site-v$v-$c" >> "$GITHUB_OUTPUT"
+      - name: Fetch published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-releases.sh releases
+      - run: npm run pages:assemble -- --main dist --releases releases --out _site
+      # アプリのビルド (Release の登録で使う。ブラウザで直接開くものではない)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.names.outputs.app }}
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.names.outputs.site }}
+          path: _site/
+          include-hidden-files: true
+          if-no-files-found: error
 
-  # 配布物そのものを Windows 上の Chrome / Edge で開いて確認する
+  # 組み立てたサイトを Windows 上の Chrome / Edge で確認する (http://127.0.0.1/CHIMERA/ で配信)
   browser-windows:
-    needs: package
+    needs: site
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -79,12 +87,14 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.package.outputs.name }}
-          path: dist-package
-      - name: Direct launch (file://, same as double-click)
-        run: npm run e2e -- --browser ${{ matrix.browser }} --file dist-package/CHIMERA.html
-      - name: Backup local server (node serve.mjs)
-        run: npm run e2e -- --browser ${{ matrix.browser }} --serve dist-package
+          name: ${{ needs.site.outputs.site }}
+          path: _site
+      - name: Landing page
+        run: npm run e2e -- --browser ${{ matrix.browser }} --site _site --landing
+      - name: main (this build, full check)
+        run: npm run e2e -- --browser ${{ matrix.browser }} --site _site --path main/
+      - name: stable (published version, basic check)
+        run: npm run e2e -- --browser ${{ matrix.browser }} --site _site --path stable/ --legacy
       - uses: actions/upload-artifact@v4
         if: always()
         with:

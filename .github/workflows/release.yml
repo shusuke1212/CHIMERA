@@ -1,7 +1,9 @@
 name: Release
 
 # 安定版を GitHub Releases に登録する。手動実行のみ (明示的な指示があったときだけ使う)。
-# 新しくビルドせず、Windows 実機で確認済みの CI artifact をそのまま ZIP にして添付する。
+# 新しくビルドせず、実機確認したビルド (CI の artifact) をそのまま CHIMERA-v<版>-site.zip として添付する。
+# この ZIP は GitHub Pages の /versions/v<版>/ と /stable/ にそのまま展開される (ブラウザで直接開くものではない)。
+# 登録後、Pages のデプロイを起動する。
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +19,7 @@ on:
 
 permissions:
   contents: write
-  actions: read
+  actions: write
 
 jobs:
   release:
@@ -55,9 +57,9 @@ jobs:
           test "$(echo "$dirs" | wc -l)" = 1 || { echo "expected exactly one artifact, got: $dirs"; exit 1; }
           src="verified/$dirs"
           ls -la "$src"
-          for f in CHIMERA.html README.txt VERSION.txt serve.mjs; do test -f "$src/$f"; done
-          v=$(tr -d '\r\357\273\277' < "$src/VERSION.txt" | sed -n 's/^version: //p')
-          c=$(tr -d '\r\357\273\277' < "$src/VERSION.txt" | sed -n 's/^commit: //p')
+          for f in index.html version.json; do test -f "$src/$f"; done
+          v=$(jq -r .version "$src/version.json")
+          c=$(jq -r .commit "$src/version.json")
           test "$v" = "$VERSION" || { echo "artifact version $v != $VERSION"; exit 1; }
           # 実機確認したビルドのソースと、タグを付けるコミットのソースが同一であること
           test "$(git rev-parse "$c^{tree}")" = "$(git rev-parse "$TARGET^{tree}")" || { echo "artifact commit $c and target $TARGET have different sources"; exit 1; }
@@ -66,18 +68,19 @@ jobs:
       - name: Create ZIP
         run: |
           set -eu
-          name="CHIMERA-v$VERSION"
-          mkdir -p "out/$name"
-          cp "$SRC"/* "out/$name/"
-          (cd out && zip -r -X "../$name.zip" "$name")
+          name="CHIMERA-v$VERSION-site"
+          (cd "$SRC" && zip -r -X "$GITHUB_WORKSPACE/$name.zip" .)
           sha256sum "$name.zip" | tee "$name.zip.sha256"
           unzip -l "$name.zip"
 
       - name: Create release
         run: |
           set -eu
-          gh release create "v$VERSION" "CHIMERA-v$VERSION.zip" "CHIMERA-v$VERSION.zip.sha256" \
+          gh release create "v$VERSION" "CHIMERA-v$VERSION-site.zip" "CHIMERA-v$VERSION-site.zip.sha256" \
             --target "$TARGET" \
             --title "CHIMERA v$VERSION" \
             --notes-file "docs/releases/v$VERSION.md"
           gh release view "v$VERSION"
+
+      - name: Deploy Pages (update /stable/ and /versions/)
+        run: gh workflow run pages.yml --ref main
