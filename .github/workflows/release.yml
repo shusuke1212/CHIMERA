@@ -1,0 +1,83 @@
+name: Release
+
+# 安定版を GitHub Releases に登録する。手動実行のみ (明示的な指示があったときだけ使う)。
+# 新しくビルドせず、Windows 実機で確認済みの CI artifact をそのまま ZIP にして添付する。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'バージョン (例: 0.1.1)。タグは v<version> になる'
+        required: true
+      source_run_id:
+        description: '実機確認した artifact を作った CI 実行の ID'
+        required: true
+      target:
+        description: 'タグを付けるコミット (main 上のコミット)'
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      TARGET: ${{ inputs.target }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check inputs
+        run: |
+          set -eu
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version: $VERSION"; exit 1; }
+          git merge-base --is-ancestor "$TARGET" origin/main || { echo "target is not on main"; exit 1; }
+          test "$(git show "$TARGET:package.json" | jq -r .version)" = "$VERSION" || { echo "package.json version at target != $VERSION"; exit 1; }
+          test -f "docs/releases/v$VERSION.md" || { echo "docs/releases/v$VERSION.md is missing"; exit 1; }
+          if gh release view "v$VERSION" >/dev/null 2>&1; then echo "release v$VERSION already exists"; exit 1; fi
+
+      - name: Download verified artifact
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          pattern: CHIMERA-v${{ inputs.version }}-*
+          path: verified
+
+      - name: Verify artifact matches the target
+        run: |
+          set -eu
+          dirs=$(ls verified)
+          test "$(echo "$dirs" | wc -l)" = 1 || { echo "expected exactly one artifact, got: $dirs"; exit 1; }
+          src="verified/$dirs"
+          ls -la "$src"
+          for f in CHIMERA.html README.txt VERSION.txt serve.mjs; do test -f "$src/$f"; done
+          v=$(tr -d '\r\357\273\277' < "$src/VERSION.txt" | sed -n 's/^version: //p')
+          c=$(tr -d '\r\357\273\277' < "$src/VERSION.txt" | sed -n 's/^commit: //p')
+          test "$v" = "$VERSION" || { echo "artifact version $v != $VERSION"; exit 1; }
+          # 実機確認したビルドのソースと、タグを付けるコミットのソースが同一であること
+          test "$(git rev-parse "$c^{tree}")" = "$(git rev-parse "$TARGET^{tree}")" || { echo "artifact commit $c and target $TARGET have different sources"; exit 1; }
+          echo "SRC=$src" >> "$GITHUB_ENV"
+
+      - name: Create ZIP
+        run: |
+          set -eu
+          name="CHIMERA-v$VERSION"
+          mkdir -p "out/$name"
+          cp "$SRC"/* "out/$name/"
+          (cd out && zip -r -X "../$name.zip" "$name")
+          sha256sum "$name.zip" | tee "$name.zip.sha256"
+          unzip -l "$name.zip"
+
+      - name: Create release
+        run: |
+          set -eu
+          gh release create "v$VERSION" "CHIMERA-v$VERSION.zip" "CHIMERA-v$VERSION.zip.sha256" \
+            --target "$TARGET" \
+            --title "CHIMERA v$VERSION" \
+            --notes-file "docs/releases/v$VERSION.md"
+          gh release view "v$VERSION"

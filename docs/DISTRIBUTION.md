@@ -28,18 +28,28 @@ Windows のアプリケーション制御ポリシーで読み込みを拒否さ
 
 ## 取得方法
 
-### 開発途中の動作確認用: GitHub Actions の artifact
-
-1. https://github.com/shusuke1212/CHIMERA/actions を開く (GitHub へのログインが必要)
-2. 確認したいコミットの「CI」実行を開く
-3. 下部の Artifacts から `CHIMERA-v…` をダウンロード (ZIP)
-
-push のたびに作られる。保存期間は 90 日。
-
 ### 安定版: GitHub Releases
 
-Windows 実機で動作確認した版だけを登録する。登録とタグ付けは明示的な指示があってから行う (現在は未登録)。
-公開リポジトリの Releases はログインなしでダウンロードでき、期限もない。
+Windows 実機で動作確認した版だけを登録する。ログインなしでダウンロードでき、期限もない。
+
+- 最新の安定版: https://github.com/shusuke1212/CHIMERA/releases/latest
+- v0.1.1 の ZIP (直接ダウンロード): https://github.com/shusuke1212/CHIMERA/releases/download/v0.1.1/CHIMERA-v0.1.1.zip
+
+ZIP の中は `CHIMERA-v<版>/` フォルダ 1 つで、その中に `CHIMERA.html` がある。
+
+**登録の手順** (明示的な指示があったときだけ): Actions の「Release」ワークフローを手動実行し、
+バージョン・実機確認した artifact を作った CI 実行の ID・タグを付ける main 上のコミットを渡す。
+ワークフローは新しくビルドせず、その artifact をそのまま ZIP にして添付する
+(artifact のソースとタグのコミットのソースが同一であることを検査する)。
+
+### 開発途中の動作確認用: GitHub Actions の artifact
+
+push のたびに作られる。保存期間は 90 日。GitHub へのログインが必要。
+
+- CI 実行ページの「Summary」に、ZIP を直接ダウンロードするリンクが表示される
+- または、実行ページ下部の Artifacts から `CHIMERA-v<版>-<コミット7桁>` を選ぶ
+
+成果物名にバージョン番号とコミットが入るので、過去の成果物と区別できる。開発版のバージョンは PR ごとに上げる (例: `0.2.0-dev.1`)。
 
 ## 起動方法
 

@@ -45,11 +45,22 @@ jobs:
       - run: npm run build
       - id: pkg
         run: npm run package
-      - uses: actions/upload-artifact@v4
+      - id: upload
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.pkg.outputs.name }}
           path: ${{ steps.pkg.outputs.dir }}
           if-no-files-found: error
+      - name: Summary (download link)
+        shell: bash
+        run: |
+          {
+            echo "## 動作確認用 ZIP: ${{ steps.pkg.outputs.name }}"
+            echo ""
+            echo "[${{ steps.pkg.outputs.name }}.zip をダウンロード](${{ steps.upload.outputs.artifact-url }}) (GitHub へのログインが必要)"
+            echo ""
+            echo "展開して CHIMERA.html を開く。"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # 配布物そのものを Windows 上の Chrome / Edge で開いて確認する
   browser-windows:
