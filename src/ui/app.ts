@@ -19,7 +19,7 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODEL_LABELS, UI_MIND_MODELS, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, type MindModel } from '../mind/mind';
 import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
 import { SceneView, type Layers } from '../render/sceneView';
@@ -486,7 +486,7 @@ export class LabApp {
     this.ui.status.textContent = `${RUN_LABEL[this.state]} · 試行 #${this.trial} · 試行シード ${s.opts.seed} · 実験時間 ${s.time.toFixed(1)} / ${s.scenario.duration}s`;
     const model = this.cfg.mindModel ?? 'v0.1';
     const learn = model === 'v0.1' ? ` · 学習${this.cfg.mode === 'rule-only' ? 'OFF' : 'ON'}` : '';
-    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${model === 'v0.1' ? 'v0.1' : 'v0.2'}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
+    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${MIND_MODEL_SHORT[model]}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
     this.renderDrives(a);
     this.renderPerceived(a);
     this.renderDecision(a);
@@ -659,11 +659,11 @@ export class LabApp {
     const out = Object.fromEntries(UI_MIND_MODELS.map((m) => [m, []])) as unknown as Record<MindModel, AgentTrialMetrics[]>;
     const csv: string[] = [];
     for (const model of UI_MIND_MODELS) {
-      const cfg: ExperimentConfig = { ...this.cfg, mindModel: model, mode: model === 'v0.1' ? this.cfg.mode : 'rule-only' };
+      const cfg: ExperimentConfig = { ...this.cfg, mindModel: model, ablation: undefined, mode: model === 'v0.1' ? this.cfg.mode : 'rule-only' };
       const minds = new Map<string, MindStore>();
       const trials: TrialRecord[] = [];
       for (let i = 0; i < n; i++) {
-        this.ui.info.textContent = `比較中… ${model === 'v0.1' ? 'v0.1' : 'v0.2'} ${i + 1}/${n}`;
+        this.ui.info.textContent = `比較中… ${MIND_MODEL_SHORT[model]} ${i + 1}/${n}`;
         const t = { ...runTrial(cfg, i, minds), recordedAt: nowIso() };
         trials.push(t);
         out[model].push(t.agents[0]);
@@ -688,7 +688,7 @@ export class LabApp {
       const tot = out[m].reduce((s, a) => s + END_REASONS.reduce((x, k) => x + (a.observation?.endReasons[k] ?? 0), 0), 0);
       return tot > 0 ? out[m].reduce((s, a) => s + (a.observation?.endReasons[r] ?? 0), 0) / tot : 0;
     };
-    const row = (label: string, f: (m: MindModel) => string) => [label, f('v0.1'), f('drives')];
+    const row = (label: string, f: (m: MindModel) => string) => [label, ...UI_MIND_MODELS.map((m) => f(m))];
     const rows = [
       row('ターゲット到達数 (平均)', (m) => mean(out[m].map((a) => a.foodEaten)).toFixed(1)),
       row('最初の到達まで (秒)', (m) => (Number.isNaN(firsts(m)) ? '-' : firsts(m).toFixed(1))),
@@ -705,14 +705,14 @@ export class LabApp {
       row('行動の終わり方: 到着', (m) => pct(endShare(m, 'arrived'))),
       row('最高点の候補が選ばれた割合', (m) => pct(mean(out[m].map((a) => a.observation?.argmaxRate ?? 0)))),
       row('平均 空腹度 / 疲労度 / 好奇心', (m) =>
-        m === 'v0.1' ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
+        !out[m][0]?.meanDrives ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
       ),
     ];
     const dl = el('button', {}, '比較結果を CSV で保存');
     dl.onclick = () => saveFile(`chimera_compare_${this.cfg.scenarioId}_${this.cfg.species}_seed${this.cfg.seed}_${n}trials.csv`, csv, 'text/csv');
     this.ui.compare.replaceChildren(
       el('div', { class: 'legend' }, `${this.sim.scenario.name} / ${PROFILES[this.cfg.species].label} / シード ${this.cfg.seed} / 各 ${n} 試行`),
-      table(['指標', 'v0.1 (基準)', 'v0.2'], rows, ''),
+      table(['指標', ...UI_MIND_MODELS.map((m) => (m === 'v0.1' ? 'v0.1 (基準)' : MIND_MODEL_SHORT[m]))], rows, ''),
       dl,
     );
   }
@@ -776,7 +776,7 @@ export class LabApp {
       const a = r.agents[0];
       return [
         `#${r.trial}`,
-        a.mindModel === 'drives' ? 'v0.2' : 'v0.1',
+        MIND_MODEL_SHORT[a.mindModel ?? 'v0.1'],
         String(a.foodEaten),
         a.timeToFirstFood?.toFixed(1) ?? '-',
         pct(a.timeShare?.rest),

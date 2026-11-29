@@ -219,6 +219,11 @@ try {
   );
   check('行動候補の評価 (確率・主な動機) が表示される', ['行動候補の評価', '主な動機', '継続'].every((k) => v2Text.includes(k)));
   check('行動の記録 (終了理由・移動状態) が表示される', ['行動の記録', '終了理由'].every((k) => v2Text.includes(k)) && /移動中|止まっている|その場で回転中/.test(v2Text));
+  await page.getByLabel('知能').selectOption('r1');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(2500);
+  const sr1 = await snap(page);
+  check('R1 の知能に切り替えて動く', sr1.mindModel === 'r1' && sr1.time > 0 && sr1.drives !== null, `t=${sr1.time.toFixed(1)}s 行動=${sr1.action}`);
   await click(page, '■ 停止');
   await click(page, '旧知能と新知能を比較 (各10試行)');
   await page.waitForFunction(
@@ -227,7 +232,7 @@ try {
     { timeout: 240000 },
   );
   const cmpText = await page.locator('#panel').innerText();
-  check('旧知能と新知能の比較表が表示される', ['v0.1 (基準)', '時間: 見回す', '時間: 休む'].every((k) => cmpText.includes(k)));
+  check('旧知能と新知能の比較表が表示される', ['v0.1 (基準)', 'R1', '時間: 見回す', '時間: 休む', '行動の終わり方'].every((k) => cmpText.includes(k)));
   await page.screenshot({ path: `${outDir}/${label}-3-v02.png` });
 
   // 8. 実験データの保存 (ビルド情報・実験日時・シード・条件) と読込
