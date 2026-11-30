@@ -18,6 +18,8 @@ export interface SenseParams {
   smellSensitivity: number;
   /** 感覚ノイズの標準偏差 (位置推定、m) */
   noise: number;
+  /** (B0) 目の高さ (m)。これより低い障害物の向こうは、視線が越えれば見える */
+  eyeHeight: number;
 }
 
 export interface PhysiologyParams {
@@ -79,7 +81,7 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
     species: 'monkey',
     label: 'サル型',
     body: { radius: 0.35, walkSpeed: 1.6, runSpeed: 3.2, turnRate: 3.5, accel: 6 },
-    senses: { visionRange: 12, fovDeg: 160, smellRange: 2.5, smellSensitivity: 0.6, noise: 0.15 },
+    senses: { visionRange: 12, fovDeg: 160, smellRange: 2.5, smellSensitivity: 0.6, noise: 0.15, eyeHeight: 0.8 },
     physiology: { maxEnergy: 100, startEnergy: 70, metabolism: 0.4, moveCost: 0.25 },
     mind: {
       workingMemorySeconds: 40,
@@ -97,7 +99,7 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
     species: 'cat',
     label: 'ネコ型',
     body: { radius: 0.3, walkSpeed: 1.4, runSpeed: 4.2, turnRate: 4.5, accel: 9 },
-    senses: { visionRange: 9, fovDeg: 200, smellRange: 6, smellSensitivity: 1.4, noise: 0.25 },
+    senses: { visionRange: 9, fovDeg: 200, smellRange: 6, smellSensitivity: 1.4, noise: 0.25, eyeHeight: 0.45 },
     physiology: { maxEnergy: 100, startEnergy: 70, metabolism: 0.35, moveCost: 0.22 },
     mind: {
       workingMemorySeconds: 20,

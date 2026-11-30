@@ -303,7 +303,8 @@ export class SceneView {
     const pts = [o.x, 0, o.z];
     for (let i = 0; i <= n; i++) {
       const ang = a.body.heading - fov / 2 + (fov * i) / n;
-      const d = sim.world.rayDistance(o, ang, range);
+      // (B0) 目の高さから見通せる範囲 (低い障害物の向こうも含む)
+      const d = sim.world.visionRayDistance(o, ang, range, a.profile.senses.eyeHeight);
       pts.push(o.x + Math.cos(ang) * d, 0, o.z + Math.sin(ang) * d);
     }
     const idx: number[] = [];

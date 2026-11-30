@@ -188,7 +188,7 @@ export class Simulation {
         learnerUpdates: a.brain.learner.updates,
         mindModel: a.mindModel,
         timeShare: share(a.timeByOption),
-        observation: a.observer.summary(),
+        observation: { ...a.observer.summary(), relations: a.relations.summary() },
         ...(a.brain instanceof DriveBrain && a.brain.meanDrives() ? { meanDrives: a.brain.meanDrives()! } : {}),
       })),
     };

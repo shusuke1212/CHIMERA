@@ -24,6 +24,23 @@ export interface SmellSense {
   bearing: number | null;
 }
 
+/** (B0) 奥行き: 視野の中の 1 方向について、最初に当たる面までの距離 */
+export interface DepthRay {
+  /** 自分の向きに対する相対角 (rad) */
+  bearing: number;
+  /** 最初に当たる面までの距離 (視認距離が上限) */
+  distance: number;
+  /** 面が見通せる低さか (目の高さより低い障害物)。外壁や高い障害物は false。面に当たらなければ null */
+  seeOver: boolean | null;
+}
+
+/** (B0) 接触: 身体が障害物・外壁に触れたか */
+export interface TouchSense {
+  contact: boolean;
+  /** 触れた方向 (相対角)。触れていなければ null */
+  bearing: number | null;
+}
+
 /**
  * 心が受け取る唯一の入力。心は World を直接参照してはならない。
  * v0.1 では自己位置 (pos/heading) は正確に分かる (経路積分が完璧) と仮定する。
@@ -40,6 +57,10 @@ export interface Percept {
   blocked: boolean;
   stuck: boolean;
   arrived: boolean;
+  /** (B0) 奥行き。v0.1・v0.2・R1 の知能は使わない */
+  depth?: DepthRay[];
+  /** (B0) 接触。v0.1・v0.2・R1 の知能は使わない */
+  touch?: TouchSense;
 }
 
 export interface OtherAgentView {
@@ -61,7 +82,25 @@ export function inView(self: SelfView, senses: SenseParams, world: World, p: Vec
     const rel = wrapAngle(angleTo(self.pos, p) - self.heading);
     if (Math.abs(rel) > ((senses.fovDeg / 2) * Math.PI) / 180) return false;
   }
-  return world.lineOfSight(self.pos, p);
+  // (B0) 目の高さから地面上の点への視線が障害物を越えるか
+  return world.visibleFrom(self.pos, senses.eyeHeight, p);
+}
+
+/** (B0) 視野の中の何方向かの奥行き (乱数を使わない。距離は正確な値で、ノイズは未導入) */
+export function depthRays(self: SelfView, senses: SenseParams, world: World, rays = 7): DepthRay[] {
+  const fov = (senses.fovDeg * Math.PI) / 180;
+  const out: DepthRay[] = [];
+  for (let i = 0; i < rays; i++) {
+    const bearing = -fov / 2 + (fov * i) / (rays - 1);
+    const s = world.firstSurface(self.pos, self.heading + bearing, senses.visionRange);
+    const hit = s.distance < senses.visionRange - 1e-6;
+    out.push({
+      bearing,
+      distance: s.distance,
+      seeOver: hit ? (s.height !== null && s.height < senses.eyeHeight) : null,
+    });
+  }
+  return out;
 }
 
 export function perceive(

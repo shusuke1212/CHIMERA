@@ -1,4 +1,4 @@
-import { dist } from '../core/math';
+import { dist, wrapAngle } from '../core/math';
 import type { Rng } from '../core/rng';
 import type { Species, Vec2 } from '../core/types';
 import { Body } from '../body/body';
@@ -8,9 +8,10 @@ import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
 import { OPTION_IDS, type OptionId } from '../mind/options';
-import { inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
+import { depthRays, inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
 import type { SpeciesProfile } from '../species/profiles';
 import { ActionObserver, type EndReason } from '../sim/observer';
+import { RelationObserver } from '../sim/relations';
 import type { World } from '../world/world';
 
 export interface AgentStats {
@@ -56,6 +57,8 @@ export class Agent {
   readonly brain: Mind;
   /** 行動の観察 (判断には影響しない) */
   readonly observer: ActionObserver;
+  /** (B0) 個体と環境の物理的な関係の観察 (真の世界を使う観察側。判断には影響しない) */
+  readonly relations: RelationObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -85,6 +88,7 @@ export class Agent {
         ? new Brain(profile, mode, learner, world.cfg)
         : new DriveBrain(profile, learner, world.cfg, this.energy / profile.physiology.maxEnergy, driveOptions(mindModel, ablation));
     this.observer = new ActionObserver(this.brain);
+    this.relations = new RelationObserver(this.brain, profile.senses, profile.body.radius);
   }
 
   get species(): Species {
@@ -113,6 +117,12 @@ export class Agent {
       blocked: this.body.blockedAhead,
       stuck: this.body.stuck,
       arrived: this.body.arrived,
+      // (B0) 奥行きと接触。乱数を使わないので、既存の知能の結果は変わらない
+      depth: depthRays(self, senses, world),
+      touch: {
+        contact: this.body.contactAngle !== null,
+        bearing: this.body.contactAngle === null ? null : wrapAngle(this.body.contactAngle - this.body.heading),
+      },
     };
 
     const cmd = this.brain.decide(percept, {
@@ -121,9 +131,12 @@ export class Agent {
       rng,
     });
     this.emitObservations(percept, emit);
-    const endEvent = (r: { action: OptionId; reason: EndReason; duration: number; moving: number; motive?: string }) =>
+    const endEvent = (r: { action: OptionId; reason: EndReason; duration: number; moving: number; motive?: string }) => {
+      this.relations.onActionEnd(world, r.reason, this.body.pos);
       emit({ type: 'action-end', agentId: this.id, ...r, duration: +r.duration.toFixed(2), moving: +r.moving.toFixed(2) });
+    };
     this.observer.afterDecide(percept, false, endEvent);
+    this.relations.onDecide(world, this.body.pos, this.body.heading);
     const cur = this.brain.current?.id;
     if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
@@ -131,6 +144,7 @@ export class Agent {
     this.observer.afterMove(dt, this.body.lastStepDistance);
 
     const before = this.energy;
+    const ateIds: string[] = [];
     // 摂食は反射 (運動系と同じく事前実装): 届く距離の餌は自動で食べる
     for (const f of world.food) {
       if (!f.active || dist(f.pos, this.body.pos) > this.body.radius + EAT_REACH) continue;
@@ -140,9 +154,11 @@ export class Agent {
       this.stats.firstFoodTime ??= time;
       this.brain.onAte(f.pos, `food:${f.id}`, time);
       this.observer.onAte(time);
+      ateIds.push(`food:${f.id}`);
       this.seenTargets.delete(`food:${f.id}`);
       emit({ type: 'ate', agentId: this.id, foodId: f.id, energy: gained, pos: { ...f.pos } });
     }
+    this.relations.afterStep(world, time, dt, this.body.pos, this.body.contactAngle !== null, this.body.lastStepDistance, ateIds);
 
     const ph = this.profile.physiology;
     const resting = this.brain.current?.id === 'rest';

@@ -24,6 +24,32 @@ export function segmentIntersectsAABB(a: Vec2, b: Vec2, box: AABB): boolean {
   return true;
 }
 
+/**
+ * 線分 a→b が箱を通る区間 [tIn, tOut] (0〜1)。通らなければ null。
+ * (B0) 視線の高さ判定と、奥行き (最初に当たる面) の計算に使う。
+ */
+export function segmentAABBInterval(a: Vec2, b: Vec2, box: AABB): [number, number] | null {
+  let tmin = 0;
+  let tmax = 1;
+  const axes: [number, number, number, number][] = [
+    [a.x, b.x - a.x, box.minX, box.maxX],
+    [a.z, b.z - a.z, box.minZ, box.maxZ],
+  ];
+  for (const [o, d, lo, hi] of axes) {
+    if (Math.abs(d) < 1e-12) {
+      if (o < lo || o > hi) return null;
+      continue;
+    }
+    let t1 = (lo - o) / d;
+    let t2 = (hi - o) / d;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
+  }
+  return [tmin, tmax];
+}
+
 export function circleOverlapsAABB(p: Vec2, r: number, box: AABB): boolean {
   const dx = p.x - clamp(p.x, box.minX, box.maxX);
   const dz = p.z - clamp(p.z, box.minZ, box.maxZ);
