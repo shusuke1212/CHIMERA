@@ -1,7 +1,10 @@
 import { clamp, v } from '../core/math';
 import type { Rng } from '../core/rng';
 import type { AABB, FoodItem, Landmark, Vec2 } from '../core/types';
-import { circleOverlapsAABB, segmentIntersectsAABB } from './geometry';
+import { circleOverlapsAABB, segmentAABBInterval, segmentIntersectsAABB } from './geometry';
+
+/** (B0) 視線の判定で物体を置く高さ (m)。ターゲット (半径 0.18m の球) の中心付近 */
+export const TARGET_HEIGHT = 0.2;
 
 export interface FoodPatch {
   center: Vec2;
@@ -63,9 +66,80 @@ export class World {
     return this.inBounds(p, r) && !this.cfg.obstacles.some((o) => circleOverlapsAABB(p, r, o));
   }
 
-  /** a から b が見通せるか。v0.1 では障害物はすべて視線を遮る。 */
+  /**
+   * a から b へ障害物に当たらずに一直線に行けるか (高さによらず、すべての障害物が遮る)。
+   * 身体の移動・回避が使う。v0.1 では視線の判定もこれだった。
+   */
   lineOfSight(a: Vec2, b: Vec2): boolean {
     return !this.cfg.obstacles.some((o) => segmentIntersectsAABB(a, b, o));
+  }
+
+  /**
+   * (B0) 目の高さ eyeHeight から、点 b (高さ targetHeight) が見えるか。
+   * 目から b への視線が障害物の上を越えるなら遮られない。障害物の手前・奥で視線の高さが変わるので、
+   * 低い壁の真後ろには死角ができ、近づくと見えるようになる。
+   * 物体はすべて高さ targetHeight の 1 点として扱う (既定 0.2m = ターゲットの中心付近。物体ごとの高さはまだ扱わない)。
+   * 今ある障害物 (1.5m 以上) はどの種の目の高さよりも高いので、既存の施設では lineOfSight と同じ結果になる。
+   */
+  visibleFrom(a: Vec2, eyeHeight: number, b: Vec2, targetHeight = TARGET_HEIGHT): boolean {
+    for (const o of this.cfg.obstacles) {
+      const iv = segmentAABBInterval(a, b, o);
+      if (!iv) continue;
+      // 視線の高さ h(t) = eye + (target − eye) × t。障害物の区間の中で最も低い所で比べる
+      const hIn = eyeHeight + (targetHeight - eyeHeight) * iv[0];
+      const hOut = eyeHeight + (targetHeight - eyeHeight) * iv[1];
+      if (o.height > Math.min(hIn, hOut)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * (B0) origin から angle 方向に、最初に当たる障害物の面 (または外壁) までの距離と、その面の高さ (外壁は null)。
+   * 知覚の「奥行き」に使う。高さによらず、最初に当たる面を返す。
+   */
+  firstSurface(origin: Vec2, angle: number, maxDist: number): { distance: number; height: number | null } {
+    const end = v(origin.x + Math.cos(angle) * maxDist, origin.z + Math.sin(angle) * maxDist);
+    let best = 1;
+    let height: number | null = null;
+    let hitWall = false;
+    for (const o of this.cfg.obstacles) {
+      const iv = segmentAABBInterval(origin, end, o);
+      if (iv && iv[0] < best) {
+        best = iv[0];
+        height = o.height;
+      }
+    }
+    // 外壁
+    const dx = end.x - origin.x;
+    const dz = end.z - origin.z;
+    for (const [o, d, lo, hi] of [
+      [origin.x, dx, -this.halfW, this.halfW],
+      [origin.z, dz, -this.halfD, this.halfD],
+    ] as const) {
+      if (Math.abs(d) < 1e-12) continue;
+      const t = d > 0 ? (hi - o) / d : (lo - o) / d;
+      if (t >= 0 && t < best) {
+        best = t;
+        hitWall = true;
+      }
+    }
+    if (hitWall && best < 1) height = null;
+    return { distance: best * maxDist, height: best < 1 ? height : null };
+  }
+
+  /** (B0) 描画用: 目の高さから見通せる距離 (視野の扇形を遮蔽に合わせて切る) */
+  visionRayDistance(origin: Vec2, angle: number, maxDist: number, eyeHeight: number): number {
+    const at = (d: number) => v(origin.x + Math.cos(angle) * d, origin.z + Math.sin(angle) * d);
+    const ok = (d: number) => this.inBounds(at(d)) && this.visibleFrom(origin, eyeHeight, at(d));
+    if (ok(maxDist)) return maxDist;
+    let lo = 0;
+    let hi = maxDist;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      if (ok(mid)) lo = mid;
+      else hi = mid;
+    }
+    return lo;
   }
 
   /** origin から angle 方向に、障害物か壁に当たるまでの距離 (最大 maxDist)。描画用の補助。 */

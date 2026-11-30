@@ -21,6 +21,7 @@ import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
 import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, type MindModel } from '../mind/mind';
 import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
+import { APPROACH_LABELS, APPROACH_OUTCOMES } from '../sim/relations';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
 import { SceneView, type Layers } from '../render/sceneView';
 import type { AgentTrialMetrics, MindStore, SimEvent, Simulation } from '../sim/simulation';
@@ -509,6 +510,13 @@ export class LabApp {
     add('視覚センサー', `視野角 ${sen.fovDeg}° / 視認距離 ${sen.visionRange}m`);
     add('嗅覚センサー', this.cfg.smell ? (p ? p.smell.intensity.toFixed(2) : '—') : 'OFF');
     add('体性感覚', p ? `${p.blocked ? '前方に障害物' : '前方クリア'}${p.stuck ? ' / 行き詰まり' : ''}` : '—');
+    // (B0) 接触と奥行き (動物が感じている情報)
+    add('接触', p?.touch?.contact ? `触れている (${deg(p.touch.bearing ?? 0)})` : '触れていない');
+    if (p?.depth?.length) {
+      const front = p.depth.reduce((x, y) => (Math.abs(y.bearing) < Math.abs(x.bearing) ? y : x));
+      const surf = front.seeOver === null ? '面なし' : front.seeOver ? '越えて見える低い面' : '見通せない面';
+      add('奥行き (正面)', `${front.distance.toFixed(1)}m (${surf})`);
+    }
     add('踏査率', `${(a.brain.memory.coverage() * 100).toFixed(0)}%`);
 
     const seen = p?.visible.filter((o) => o.kind === 'food') ?? [];
@@ -704,6 +712,11 @@ export class LabApp {
       row('行動の終わり方: 時間切れ', (m) => pct(endShare(m, 'timeout'))),
       row('行動の終わり方: 到着', (m) => pct(endShare(m, 'arrived'))),
       row('最高点の候補が選ばれた割合', (m) => pct(mean(out[m].map((a) => a.observation?.argmaxRate ?? 0)))),
+      row('接触の回数', (m) => mean(out[m].map((a) => a.observation?.relations?.contacts ?? 0)).toFixed(1)),
+      row('見えているのに行けない時間 (秒)', (m) => mean(out[m].map((a) => a.observation?.relations?.visibleBlocked ?? 0)).toFixed(1)),
+      row('接近の失敗 (推定: 知覚 / 目標選択 / 身体)', (m) =>
+        (['perception', 'goal', 'body'] as const).map((k) => mean(out[m].map((a) => a.observation?.relations?.approaches[k] ?? 0)).toFixed(1)).join(' / '),
+      ),
       row('平均 空腹度 / 疲労度 / 好奇心', (m) =>
         !out[m][0]?.meanDrives ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
       ),
@@ -721,16 +734,36 @@ export class LabApp {
     const seenIds = new Set(a.brain.lastPercept?.visible.map((o) => o.id) ?? []);
     const kv = el('div', { class: 'kv' });
     kv.append(el('span', {}, '実験体の真の位置'), el('span', {}, `${xz(a.body.pos)} 向き ${deg(a.body.heading)} 速度 ${a.body.speed.toFixed(2)}m/s`));
+    const est = new Map((a.brain.lastPercept?.visible ?? []).map((o) => [o.id, o.pos]));
     const t = table(
-      ['ID', '真の位置', '状態'],
-      this.sim.world.food.map((f) => [
-        `food:${f.id}`,
-        xz(f.pos),
-        !f.active ? `再出現待ち (${Math.max(0, f.respawnAt - this.sim.world.time).toFixed(1)}s)` : seenIds.has(`food:${f.id}`) ? '視認されている' : '視認されていない',
-      ]),
+      ['ID', '真の位置', '状態', '推定誤差'],
+      this.sim.world.food.map((f) => {
+        const e = est.get(`food:${f.id}`);
+        return [
+          `food:${f.id}`,
+          xz(f.pos),
+          !f.active ? `再出現待ち (${Math.max(0, f.respawnAt - this.sim.world.time).toFixed(1)}s)` : seenIds.has(`food:${f.id}`) ? '視認されている' : '視認されていない',
+          e ? `${Math.hypot(e.x - f.pos.x, e.z - f.pos.z).toFixed(2)}m` : '—',
+        ];
+      }),
       'ターゲットなし',
     );
-    this.ui.truth.replaceChildren(kv, t);
+    // (B0) 個体と環境の物理的な関係 (観察側)
+    const r = a.relations.summary();
+    const rel = el('div', { class: 'kv' });
+    const addR = (k: string, v: string) => rel.append(el('span', {}, k), el('span', {}, v));
+    addR('接触の回数', String(r.contacts));
+    addR('見えているのに行けない時間', `${r.visibleBlocked.toFixed(1)}秒`);
+    addR('見えてから到達まで', r.sightToReach === null ? '—' : `${r.sightToReach.toFixed(1)}秒 (平均)`);
+    addR('遠回りの度合い', r.detourRatio === null ? '—' : `${r.detourRatio.toFixed(2)} (移動距離 ÷ 直線距離)`);
+    addR('接近の結果', APPROACH_OUTCOMES.filter((o) => r.approaches[o] > 0).map((o) => `${APPROACH_LABELS[o]} ${r.approaches[o]}`).join(' / ') || '—');
+    this.ui.truth.replaceChildren(
+      kv,
+      t,
+      el('h3', {}, '個体と環境の物理的な関係'),
+      rel,
+      el('div', { class: 'legend' }, '「推定: 〜」は観察上の推定で、原因を断定するものではありません。'),
+    );
   }
 
   private renderMap(a: Agent): void {

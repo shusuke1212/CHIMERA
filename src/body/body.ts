@@ -30,6 +30,11 @@ export class Body {
   arrived = false;
   stuck = false;
   blockedAhead = false;
+  /**
+   * (B0) このステップで障害物・外壁に触れた方向 (世界座標の角度)。触れていなければ null。
+   * 記録するだけで、動きは変えない。
+   */
+  contactAngle: number | null = null;
   cmd: MotorCommand = { kind: 'idle' };
 
   private bestDist = Infinity;
@@ -107,13 +112,19 @@ export class Body {
       }
     }
 
+    this.contactAngle = null;
     if (this.speed > 0) {
-      let next = add(this.pos, scale(fromAngle(this.heading), this.speed * dt));
+      const wanted = add(this.pos, scale(fromAngle(this.heading), this.speed * dt));
+      let next = wanted;
       for (const o of world.obstacles) {
         const pushed = pushOutCircle(next, this.radius, o);
         if (pushed) next = pushed;
       }
       this.pos = world.clampToBounds(next, this.radius);
+      // 押し戻された方向の逆が、触れた面の方向
+      const dx = wanted.x - this.pos.x;
+      const dz = wanted.z - this.pos.z;
+      if (dx * dx + dz * dz > 1e-10) this.contactAngle = Math.atan2(dz, dx);
     }
     this.lastStepDistance = dist(before, this.pos);
     this.distance += this.lastStepDistance;

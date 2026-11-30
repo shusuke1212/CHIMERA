@@ -5,6 +5,7 @@ import type { LongTermSnapshot } from '../mind/memory';
 import { ABLATION_KEYS, MIND_MODELS, driveOptions, type Ablation, type MindModel } from '../mind/mind';
 import { OPTION_IDS } from '../mind/options';
 import { END_REASONS } from '../sim/observer';
+import { APPROACH_OUTCOMES } from '../sim/relations';
 import { Simulation, type AgentTrialMetrics, type MindStore, type TrialMetrics } from '../sim/simulation';
 import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
@@ -268,6 +269,21 @@ function observationCells(o: AgentTrialMetrics['observation']): string[] {
   ];
 }
 
+function relationCells(r: NonNullable<AgentTrialMetrics['observation']>['relations']): string[] {
+  if (!r) return Array(7 + APPROACH_OUTCOMES.length).fill('');
+  const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
+  return [
+    String(r.contacts),
+    r.visibleBlocked.toFixed(2),
+    n(r.sightToReach),
+    n(r.estimateError.near),
+    n(r.estimateError.mid),
+    n(r.estimateError.far),
+    ...APPROACH_OUTCOMES.map((o) => String(r.approaches[o])),
+    n(r.detourRatio),
+  ];
+}
+
 /** 1行 = 1試行 × 1個体 の CSV */
 export function toCSV(result: ExperimentResult): string {
   const head = [
@@ -280,6 +296,9 @@ export function toCSV(result: ExperimentResult): string {
     // v0.2.0-dev.3 で末尾に追加 (行動の観察)
     'ablated', 'moving_share', 'explore_stationary_s', ...END_REASONS.map((r) => `end_${r}`),
     'decisions', 'argmax_rate', 'mean_chosen_prob', 'memory_option_prob', 'reevaluations', 'persistence_holds',
+    // v0.2.0-dev.5 で末尾に追加 (B0 物理的な関係。接近の失敗の分類は観察上の推定)
+    'contacts', 'visible_blocked_s', 'sight_to_reach_s', 'est_err_near', 'est_err_mid', 'est_err_far',
+    ...APPROACH_OUTCOMES.map((o) => `approach_${o}`), 'detour_ratio',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -293,6 +312,7 @@ export function toCSV(result: ExperimentResult): string {
         a.meanDrives?.hunger.toFixed(4) ?? '', a.meanDrives?.fatigue.toFixed(4) ?? '', a.meanDrives?.curiosity.toFixed(4) ?? '',
         (result.meta?.conditions.ablated ?? []).join('|'),
         ...observationCells(a.observation),
+        ...relationCells(a.observation?.relations),
       ].join(','),
     ),
   );

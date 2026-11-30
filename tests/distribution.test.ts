@@ -55,7 +55,9 @@ describe('build info and experiment metadata', () => {
     expect(cols.indexOf('mean_curiosity')).toBeGreaterThan(17);
     // v0.2.0-dev.3 で末尾に追加 (行動の観察)
     expect(cols.indexOf('ablated')).toBe(cols.indexOf('mean_curiosity') + 1);
-    expect(cols.at(-1)).toBe('persistence_holds');
+    expect(cols.indexOf('persistence_holds')).toBe(cols.indexOf('contacts') - 1);
+    // v0.2.0-dev.5 で末尾に追加 (B0)
+    expect(cols.at(-1)).toBe('detour_ratio');
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });
 });

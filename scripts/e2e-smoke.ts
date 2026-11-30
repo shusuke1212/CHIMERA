@@ -260,6 +260,14 @@ try {
   const ld = await snap(page);
   check('保存した実験データを読み込める', ld.info.startsWith('実験データを読み込みました') && ld.results === saved.trials.length, ld.info);
 
+  // (B0) 見通しと回り込み: 接触・奥行き・物理的な関係の表示 (施設を変えると結果表はリセットされるので最後に確認)
+  await page.locator('#panel select').first().selectOption('sight-detour');
+  await page.getByLabel('知能').selectOption('r1');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(2500);
+  const b0Text = await page.locator('#panel').innerText();
+  check('(B0) 接触・奥行き・物理的な関係が表示される', ['接触', '奥行き (正面)', '個体と環境の物理的な関係', '推定誤差'].every((k) => b0Text.includes(k)));
+
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
     check('外部通信を禁止する CSP が設定されている', /default-src 'none'/.test(csp) && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp));
