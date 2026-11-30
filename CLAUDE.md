@@ -43,7 +43,8 @@
 - 公開した版はビルドし直さず、Release の成果物をそのまま置く。`versions.json` の SHA-256 で変更を検出してデプロイを止める。
 - デプロイは `pages.yml` だけ (`main` 上のワークフロー、`concurrency: pages`)。
 - 実験記録の `meta` に、バージョン・コミット・実験日時・シード・条件・実験場の URL と種類を保つ。保存形式に項目を足すときは任意項目にし、古いファイル (`tests/fixtures/`) が読めることをテストで保つ。
-- バージョンを上げるときは `package.json` と `src/experiment/buildInfo.ts` の `APP_VERSION` を揃える (テストで検査)。PR ごとに上げる (開発版は `0.2.0-dev.2` のような形)。
+- バージョンを上げるときは `package.json` と `src/experiment/buildInfo.ts` の `APP_VERSION` を揃える (テストで検査)。アプリの動作や配布物が変わる PR ごとに上げる (開発版は `0.2.0-dev.2` のような形)。
+- **文書だけの変更** (`docs/`・`README.md`・`CLAUDE.md` などで、アプリの動作・配布物・保存形式に変更がない PR) では、アプリのバージョン番号を上げない。
 - GitHub Releases の作成・タグ付けは、明示的な指示があるまで行わない。
 
 ## 変更の進め方
@@ -54,6 +55,7 @@
 - 変更は専用ブランチで行い、PR を作って報告する。**実機確認と承認が完了するまで main にマージしない。**
 - 次期開発 (本能と欲求) の設計は `docs/DESIGN_v0.2.md`。**v0.1 (`src/mind/brain.ts`) と v0.2 (`DriveBrain` の既定設定) は比較基準として凍結** (`tests/baseline.test.ts` の指紋で検査)。凍結モデルの既知の問題は直さず `docs/KNOWN_ISSUES.md` に記録する。
 - 知能の改良は研究用モデル (R 系、`docs/DESIGN_RESEARCH.md`) で行う。R0 の既定設定は v0.2 と同一であること (指紋で検査)。比較条件 (ablation) は研究用モデルだけに付ける。
+- 身体と知覚の拡張 (B0・B1) の設計は `docs/DESIGN_BODY.md` (文書化のみ承認・実装は未承認)。身体に個体が認識していない経路を計画させない。
 - 環境拡張の設計は `docs/DESIGN_ENV.md`。CHIMERA の目的は生物らしい動きで、採餌効率や記憶能力の向上そのものではない。
 - R2 以降、環境拡張、身体機能の追加、v0.2 の E2 以降、Pages の P2・P3、v0.3 (S0 以降) は、指示があるまで実装しない。
 
