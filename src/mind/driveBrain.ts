@@ -27,21 +27,28 @@ export const MOTIVE_LABELS: Record<Motive, string> = {
 export interface Candidate {
   id: OptionId;
   available: boolean;
-  /** 各内部状態からの寄与 (負はコスト)。base は内部状態によらない定数、persistence は継続ボーナス */
-  terms: { hunger: number; fatigue: number; curiosity: number; base: number; persistence: number };
+  /**
+   * 各内部状態からの寄与 (負はコスト)。base は内部状態によらない定数、persistence は継続ボーナス。
+   * (C1) motor: 目的のために行った運動が行き詰まった・時間切れになった経験 (負)
+   */
+  terms: { hunger: number; fatigue: number; curiosity: number; base: number; persistence: number; motor?: number };
   score: number;
   /** ソフトマックスでの選択確率 (選べない候補は 0) */
   prob: number;
   motive: Motive;
+  /** (C1) 「対象に近づく」候補が参照する信念の対象 */
+  objectId?: string;
 }
 
-export type DecisionReason = 'start' | 'end' | 'interrupt' | 'forced';
+/** (C1) retained: 運動が終わったが、評価の結果、目的を維持して運動をやり直した */
+export type DecisionReason = 'start' | 'end' | 'interrupt' | 'forced' | 'retained';
 
 export const REASON_LABELS: Record<DecisionReason, string> = {
   start: '開始',
   end: '前の行動が終了',
   interrupt: '中断して切替',
   forced: '反射',
+  retained: '運動は終了・目的を維持',
 };
 
 export interface DriveEvaluation {
@@ -53,6 +60,8 @@ export interface DriveEvaluation {
 
 export interface DriveDecision extends DriveEvaluation {
   chosen: OptionId;
+  /** (C1) 選ばれた「対象に近づく」候補の対象 */
+  objectId?: string;
   motive: Motive;
   reason: DecisionReason;
   stateKey: string;
@@ -60,7 +69,7 @@ export interface DriveDecision extends DriveEvaluation {
   explored: false;
 }
 
-interface ActiveOption {
+export interface ActiveOption {
   id: OptionId;
   start: number;
   target: Vec2 | null;
@@ -104,6 +113,10 @@ export interface DriveBrainOptions {
   spatialKnowledge: boolean;
   /** (B1) 注意で見る方向を選び、頭を回す。false なら頭は正面のまま (比較条件「頭を正面に固定」) */
   headAttention: boolean;
+  /** (C1) 目的を運動とは別に保持し、変更・放棄を評価で決める (GoalBrain)。false なら B1 と同じ */
+  goalRetention: boolean;
+  /** (C1) 運動の失敗 (行き詰まり・時間切れ) の経験を目的の評価に入れる */
+  motorFailure: boolean;
 }
 
 export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
@@ -114,6 +127,8 @@ export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
   persistence: true,
   spatialKnowledge: false,
   headAttention: false,
+  goalRetention: false,
+  motorFailure: false,
 });
 
 /** 探索の到着とみなす距離 (R1)。行動の実行で停止を命じる距離と同じにする */
@@ -155,8 +170,8 @@ export class DriveBrain implements Mind {
   private sumTime = 0;
   private lastPos: Vec2 | null = null;
   private lastCell = -1;
-  private lastGait: 'walk' | 'run' | null = null;
-  private nextReevaluate = 0;
+  protected lastGait: 'walk' | 'run' | null = null;
+  protected nextReevaluate = 0;
   /** (B1) 空間の知識。B1 のときだけ持つ */
   readonly knowledge: SpatialKnowledge | null = null;
   /** (B1) 注意 (どこを見るか)。頭を正面に固定したときは null */
@@ -236,7 +251,11 @@ export class DriveBrain implements Mind {
         this.select(p, ctx, 'interrupt', cur.id);
       }
     }
-    const motor = this.act(this.current!, p);
+    return this.finishMotor(this.act(this.current!, p), p);
+  }
+
+  /** 運動の命令を仕上げる: 歩様の記録と、(B1) 空間の知識・注意による見る方向 */
+  protected finishMotor(motor: MotorCommand, p: Percept): MotorCommand {
     this.lastGait = motor.kind === 'goto' ? motor.gait : null;
     // (B1) 空間の知識と注意。乱数を使わず、行動選択には影響しない (頭の向きを通じて次の知覚を変える)
     this.knowledge?.observe(p, (id) => this.memory.working.has(id));
@@ -268,7 +287,7 @@ export class DriveBrain implements Mind {
 
   // ---------- 内部状態 ----------
 
-  private updateDrives(p: Percept): void {
+  protected updateDrives(p: Percept): void {
     const moved = this.lastPos ? dist(this.lastPos, p.pos) : 0;
     this.lastPos = p.pos;
     const cell = this.memory.cellIndex(p.pos);
@@ -356,14 +375,14 @@ export class DriveBrain implements Mind {
   }
 
   /** 反射: 極端な状態では評価より優先する */
-  private reflex(p: Percept): OptionId | null {
+  protected reflex(p: Percept): OptionId | null {
     if (this.drives.hunger > 0.9 && p.visible.some((o) => o.kind === 'food')) return 'eat_visible';
     if (this.drives.fatigue > 0.95) return 'rest';
     return null;
   }
 
   /** @param exclude 中断した行動。中断直後に同じ行動を選び直さないよう候補から外す */
-  private select(p: Percept, ctx: BrainContext, reason: DecisionReason, exclude?: OptionId): void {
+  protected select(p: Percept, ctx: BrainContext, reason: DecisionReason, exclude?: OptionId): void {
     const forced = reason === 'forced' ? this.reflex(p) : null;
     const ev = this.evaluate(p, null, exclude);
     const chosen = forced ?? sample(ev.candidates, ctx.rng);
@@ -396,7 +415,7 @@ export class DriveBrain implements Mind {
 
   // ---------- 行動の実行と終了 (v0.1 と同じ身体命令を使う) ----------
 
-  private initTarget(o: ActiveOption, p: Percept, ctx: BrainContext): void {
+  protected initTarget(o: ActiveOption, p: Percept, ctx: BrainContext): void {
     switch (o.id) {
       case 'recall_food': {
         const e = this.memory.nearestRememberedFood(p.pos);
@@ -415,7 +434,7 @@ export class DriveBrain implements Mind {
     }
   }
 
-  private shouldTerminate(o: ActiveOption, p: Percept): boolean {
+  protected shouldTerminate(o: ActiveOption, p: Percept): boolean {
     const elapsed = p.time - o.start;
     if (elapsed >= DRIVE_TIMEOUT[o.id]) return true;
     if (p.stuck) return true;
@@ -440,7 +459,7 @@ export class DriveBrain implements Mind {
     }
   }
 
-  private act(o: ActiveOption, p: Percept): MotorCommand {
+  protected act(o: ActiveOption, p: Percept): MotorCommand {
     switch (o.id) {
       case 'eat_visible': {
         let best = null;
@@ -469,7 +488,7 @@ export class DriveBrain implements Mind {
   }
 }
 
-function mainMotive(t: Candidate['terms']): Motive {
+export function mainMotive(t: Candidate['terms']): Motive {
   let best: Motive = 'base';
   let v = t.base;
   for (const k of ['hunger', 'fatigue', 'curiosity'] as const) {
@@ -482,7 +501,7 @@ function mainMotive(t: Candidate['terms']): Motive {
 }
 
 /** 確率に従って 1 つ選ぶ (シード付き乱数) */
-function sample(cands: Candidate[], rng: Rng): OptionId {
+export function sample(cands: Candidate[], rng: Rng): OptionId {
   const usable = cands.filter((c) => c.available);
   let r = rng.next();
   for (const c of usable) {
@@ -492,4 +511,4 @@ function sample(cands: Candidate[], rng: Rng): OptionId {
   return usable[usable.length - 1].id;
 }
 
-const bin = (x: number) => (x < 0.33 ? '低' : x < 0.66 ? '中' : '高');
+export const bin = (x: number) => (x < 0.33 ? '低' : x < 0.66 ? '中' : '高');

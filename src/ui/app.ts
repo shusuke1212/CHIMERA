@@ -20,7 +20,8 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasHead, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { GOAL_KIND_LABELS, GOAL_OUTCOME_LABELS, GOAL_OUTCOMES, GoalBrain } from '../mind/goalBrain';
 import { FIXATION_BIN_LABELS } from '../sim/gaze';
 import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
 import { APPROACH_LABELS, APPROACH_OUTCOMES } from '../sim/relations';
@@ -41,11 +42,16 @@ const nowIso = () => new Date().toISOString();
 const siteUrl = () => (typeof location === 'undefined' ? null : `${location.origin}${location.pathname}`);
 const CHANNEL = channelFromPath(typeof location === 'undefined' ? '' : location.pathname);
 
-/** 画面の条件から比較条件を作る。研究用モデル以外は無し。「頭を正面に固定」は B1 のときだけ */
-function ablationFor(model: MindModel, prev: Ablation | undefined, headFixed: boolean): Ablation | undefined {
+/** 画面の条件から比較条件を作る。研究用モデル以外は無し。「頭を正面に固定」は B1・C1、「目的の保持なし」は C1 のときだけ */
+function ablationFor(model: MindModel, prev: Ablation | undefined, headFixed: boolean, goalOff: boolean): Ablation | undefined {
   if (!isResearchModel(model)) return undefined;
-  const { head: _head, ...rest } = prev ?? {};
-  const next: Ablation = { ...rest, ...(model === 'b1' && headFixed ? { head: false } : {}) };
+  const { head: _head, goalRetention: _goal, motorFailure: _motor, ...rest } = prev ?? {};
+  const next: Ablation = {
+    ...rest,
+    ...(hasHead(model) && headFixed ? { head: false } : {}),
+    ...(model === 'c1' && goalOff ? { goalRetention: false } : {}),
+    ...(model === 'c1' && prev?.motorFailure === false ? { motorFailure: false } : {}),
+  };
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
@@ -56,10 +62,17 @@ interface CompareColumn {
   model: MindModel;
   ablation?: Ablation;
 }
-const COMPARE_COLUMNS: CompareColumn[] = [
+const ALL_COMPARE_COLUMNS: CompareColumn[] = [
   ...UI_MIND_MODELS.map((m) => ({ key: m, label: m === 'v0.1' ? 'v0.1 (基準)' : MIND_MODEL_SHORT[m], model: m })),
   { key: 'b1-head-fixed', label: 'B1 頭固定', model: 'b1', ablation: { head: false } },
 ];
+/** 比較する組 (スマートフォンで表が長くならないよう選べる) */
+const COMPARE_SETS: Record<string, { label: string; keys: string[] }> = {
+  all: { label: 'すべて', keys: ['v0.1', 'drives', 'r1', 'b1', 'b1-head-fixed', 'c1'] },
+  base: { label: '基準 (v0.1・v0.2・R1)', keys: ['v0.1', 'drives', 'r1'] },
+  b1: { label: 'B1 (R1・B1・B1 頭固定)', keys: ['r1', 'b1', 'b1-head-fixed'] },
+  c1: { label: 'C1 (B1・C1)', keys: ['b1', 'c1'] },
+};
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text = '') => {
   const e = document.createElement(tag);
@@ -342,6 +355,7 @@ export class LabApp {
     for (const m of UI_MIND_MODELS) mind.append(el('option', { value: m }, MIND_MODEL_LABELS[m]));
     const learning = check(false);
     const headFixed = check(false);
+    const goalOff = check(false);
     const purpose = el('p', { class: 'purpose' });
     p.append(
       lab('施設', scenario),
@@ -350,7 +364,8 @@ export class LabApp {
       lab('乱数シード', seed),
       lab('知能', mind),
       lab('学習 (経験学習・v0.1 のみ)', learning),
-      lab('頭を正面に固定 (B1 の比較条件)', headFixed),
+      lab('頭を正面に固定 (B1・C1 の比較条件)', headFixed),
+      lab('目的の保持なし (C1 の比較条件。B1 と同じ)', goalOff),
     );
     const onCfg = () =>
       this.applyConfig({
@@ -360,11 +375,11 @@ export class LabApp {
         species: species.value as Species,
         seed: Number(seed.value) || 0,
         mindModel: mind.value as MindModel,
-        ablation: ablationFor(mind.value as MindModel, this.cfg.ablation, headFixed.checked),
+        ablation: ablationFor(mind.value as MindModel, this.cfg.ablation, headFixed.checked, goalOff.checked),
         // v0.2 の知能は学習しない (E1 の範囲外)
         mode: learning.checked && mind.value === 'v0.1' ? 'hybrid' : 'rule-only',
       });
-    for (const c of [scenario, species, mind, seed, learning, headFixed]) c.addEventListener('change', onCfg);
+    for (const c of [scenario, species, mind, seed, learning, headFixed, goalOff]) c.addEventListener('change', onCfg);
 
     const io = el('div', { class: 'row' });
     const saveCond = el('button', {}, '条件を保存');
@@ -410,8 +425,10 @@ export class LabApp {
     const batch = el('button', {}, '10試行を一括実行');
     batch.onclick = () => void this.runBatch(10);
     const compareBtn = el('button', {}, '旧知能と新知能を比較 (各10試行)');
-    compareBtn.onclick = () => void this.compareModels(10);
-    tools.append(repro, batch, compareBtn);
+    const compareSet = el('select');
+    for (const [k, v] of Object.entries(COMPARE_SETS)) compareSet.append(el('option', { value: k }, v.label));
+    compareBtn.onclick = () => void this.compareModels(10, compareSet.value);
+    tools.append(repro, batch, compareBtn, lab('比較の組', compareSet));
     const info = el('div', { class: 'legend' });
     const status = el('div', { class: 'status' });
     p.append(tools, info, status);
@@ -488,7 +505,7 @@ export class LabApp {
 
     this.ui = {
       purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, results, compare, log, info, overlay, start, pause,
-      controls: { scenario, species, mind, seed, learning, headFixed },
+      controls: { scenario, species, mind, seed, learning, headFixed, goalOff },
     };
     this.syncControls();
     this.renderResults();
@@ -503,7 +520,9 @@ export class LabApp {
     (c.learning as HTMLInputElement).checked = this.cfg.mode !== 'rule-only';
     (c.learning as HTMLInputElement).disabled = (this.cfg.mindModel ?? 'v0.1') !== 'v0.1';
     (c.headFixed as HTMLInputElement).checked = this.cfg.ablation?.head === false;
-    (c.headFixed as HTMLInputElement).disabled = this.cfg.mindModel !== 'b1';
+    (c.headFixed as HTMLInputElement).disabled = !hasHead(this.cfg.mindModel ?? 'v0.1');
+    (c.goalOff as HTMLInputElement).checked = this.cfg.ablation?.goalRetention === false;
+    (c.goalOff as HTMLInputElement).disabled = this.cfg.mindModel !== 'c1';
   }
 
   // ---------- パネルの更新 ----------
@@ -517,7 +536,9 @@ export class LabApp {
     this.ui.status.textContent = `${RUN_LABEL[this.state]} · 試行 #${this.trial} · 試行シード ${s.opts.seed} · 実験時間 ${s.time.toFixed(1)} / ${s.scenario.duration}s`;
     const model = this.cfg.mindModel ?? 'v0.1';
     const learn = model === 'v0.1' ? ` · 学習${this.cfg.mode === 'rule-only' ? 'OFF' : 'ON'}` : '';
-    const fixed = model === 'b1' && this.cfg.ablation?.head === false ? ' (頭を正面に固定)' : '';
+    const fixed =
+      (hasHead(model) && this.cfg.ablation?.head === false ? ' (頭を正面に固定)' : '') +
+      (model === 'c1' && this.cfg.ablation?.goalRetention === false ? ' (目的の保持なし)' : '');
     this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${MIND_MODEL_SHORT[model]}${fixed}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
     this.renderDrives(a);
     this.renderPerceived(a);
@@ -535,13 +556,20 @@ export class LabApp {
     const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
     const motive = a.brain instanceof DriveBrain && a.brain.current ? ` (動機: ${MOTIVE_LABELS[a.brain.current.motive]})` : '';
     const motion = a.body.speed >= MOVING_SPEED ? '移動中' : a.body.cmd.kind === 'turn' ? 'その場で回転中' : '止まっている';
-    add('行動状態', cur ? OPTION_LABELS[cur.id] + motive + (a.alive ? ` — ${motion}` : ' (停止)') : '—');
+    // (C1) 目的 (何を達成したいか) と運動 (今の行動) を分けて表示する
+    if (a.brain instanceof GoalBrain && a.brain.goal) {
+      const g = a.brain.goal;
+      const obj = g.objectId ? ` ${g.objectId}` : '';
+      const since = (this.sim.time - g.start).toFixed(1);
+      add('目的', `${GOAL_KIND_LABELS[g.kind]}${obj} (${since}秒、運動の終了 ${g.motorEnds}回・うち失敗 ${g.failures}回)`);
+    }
+    add(a.brain instanceof GoalBrain ? '運動 (今の行動)' : '行動状態', cur ? OPTION_LABELS[cur.id] + motive + (a.alive ? ` — ${motion}` : ' (停止)') : '—');
     add('移動目標', cur?.target ? xz(cur.target) : '—');
     add('エネルギー', `${a.energy.toFixed(1)} / ${a.profile.physiology.maxEnergy}`);
     add('視覚センサー', `視野角 ${sen.fovDeg}° / 視認距離 ${sen.visionRange}m`);
     // (B1) 頭の向き (固有感覚) と注視
     const headRange = deg(a.profile.body.headRange);
-    add('頭の向き', p?.head !== undefined && a.mindModel === 'b1' ? `${deg(p.head)} (体の正面から。回せる範囲 ±${headRange})` : '正面 (頭は動かさない)');
+    add('頭の向き', p?.head !== undefined && hasHead(a.mindModel) && this.cfg.ablation?.head !== false ? `${deg(p.head)} (体の正面から。回せる範囲 ±${headRange})` : '正面 (頭は動かさない)');
     if (a.brain instanceof DriveBrain && a.brain.attention && a.brain.attention.target !== null) {
       const at = a.brain.attention;
       add('注視', `${deg(wrapAngle(at.target! - a.body.heading))} の方向を ${(this.sim.time - at.since).toFixed(1)}秒 / 切り替え ${at.switches}回`);
@@ -571,7 +599,20 @@ export class LabApp {
       mem.map((e) => [e.id + (seenIds.has(e.id) ? ' (視認中)' : ''), xz(e.pos), `${(now - e.lastSeen).toFixed(1)}s前`]),
       '記憶しているターゲットなし',
     );
-    this.ui.perceived.replaceChildren(kv, el('h3', {}, `視認中のターゲット (${seen.length})`), seenTable, el('h3', {}, '最後に確認した位置'), memTable);
+    // (C1) 信念: 対象ごとの存在の確からしさ・推定位置・位置の不確かさ
+    const beliefs: HTMLElement[] = [];
+    if (a.brain instanceof GoalBrain) {
+      const goalId = a.brain.goal?.objectId;
+      const rows = [...a.brain.beliefs.objects.values()].map((b) => [
+        b.id + (b.id === goalId ? ' (目的)' : ''),
+        b.visible ? '見えている' : `${(now - b.lastSeen).toFixed(1)}s前`,
+        xz(b.pos),
+        `±${b.sd.toFixed(2)}m`,
+        `${(b.existence * 100).toFixed(0)}%`,
+      ]);
+      beliefs.push(el('h3', {}, '信念 (対象ごとの推定)'), table(['ID', '最後に見た', '推定位置', '位置の不確かさ', '存在の確からしさ'], rows, '信念のある対象なし'));
+    }
+    this.ui.perceived.replaceChildren(kv, el('h3', {}, `視認中のターゲット (${seen.length})`), seenTable, ...beliefs, el('h3', {}, '最後に確認した位置'), memTable);
   }
 
   private renderDecision(a: Agent): void {
@@ -690,21 +731,24 @@ export class LabApp {
     }
     const t = el('table', { class: 'eval' });
     const hr = el('tr');
-    for (const h of ['行動候補', '空腹', '疲労', '好奇心', '基礎', '継続', '点数', '確率', '主な動機']) hr.append(el('th', {}, h));
+    const motorCol = ev.candidates.some((c) => c.terms.motor !== undefined);
+    for (const h of ['行動候補', '空腹', '疲労', '好奇心', '基礎', '継続', ...(motorCol ? ['運動の失敗'] : []), '点数', '確率', '主な動機']) hr.append(el('th', {}, h));
     t.append(hr);
     const f = (x: number) => (x === 0 ? '·' : x.toFixed(2));
     for (const c of ev.candidates) {
       if (!this.cfg.smell && c.id === 'follow_scent') continue;
       const tr = el('tr');
-      if (c.id === b.current?.id) tr.className = 'chosen';
+      const isCur = c.id === b.current?.id && (c.objectId === undefined || c.objectId === b.current?.targetId);
+      if (isCur) tr.className = 'chosen';
       else if (!c.available) tr.className = 'na';
       tr.append(
-        el('td', {}, OPTION_LABELS[c.id]),
+        el('td', {}, OPTION_LABELS[c.id] + (c.objectId ? ` ${c.objectId}` : '')),
         el('td', {}, f(c.terms.hunger)),
         el('td', {}, f(c.terms.fatigue)),
         el('td', {}, f(c.terms.curiosity)),
         el('td', {}, f(c.terms.base)),
         el('td', {}, f(c.terms.persistence)),
+        ...(motorCol ? [el('td', {}, f(c.terms.motor ?? 0))] : []),
         el('td', {}, c.available ? c.score.toFixed(2) : '—'),
         el('td', {}, c.available && ev.current === null ? `${(c.prob * 100).toFixed(0)}%` : c.available ? '' : '—'),
         el('td', {}, MOTIVE_LABELS[c.motive]),
@@ -723,7 +767,9 @@ export class LabApp {
   }
 
   /** 同じ条件・同じシードで v0.1 と v0.2 の知能を描画なしで走らせて比べる */
-  private async compareModels(n: number): Promise<void> {
+  private async compareModels(n: number, setKey = 'all'): Promise<void> {
+    const keys = (COMPARE_SETS[setKey] ?? COMPARE_SETS.all).keys;
+    const COMPARE_COLUMNS = ALL_COMPARE_COLUMNS.filter((c) => keys.includes(c.key));
     if (this.busy) return;
     this.busy = true;
     this.state = 'stopped';
@@ -746,11 +792,11 @@ export class LabApp {
     }
     this.busy = false;
     this.ui.info.textContent = `比較が終わりました (各 ${n} 試行、試行 #0〜#${n - 1} を同じシードで実行)`;
-    this.renderComparison(out, n, csv.join('\n') + '\n');
+    this.renderComparison(out, n, csv.join('\n') + '\n', COMPARE_COLUMNS);
     this.resetTrial();
   }
 
-  private renderComparison(out: Record<string, AgentTrialMetrics[]>, n: number, csv: string): void {
+  private renderComparison(out: Record<string, AgentTrialMetrics[]>, n: number, csv: string, COMPARE_COLUMNS: CompareColumn[]): void {
     const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
     const share = (m: string, ids: OptionId[]) => mean(out[m].map((a) => ids.reduce((s, id) => s + (a.timeShare?.[id] ?? 0), 0)));
     const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
@@ -796,6 +842,22 @@ export class LabApp {
       row('接近中に見失った (視線が外れて / その他)', (m) =>
         gz(m, (g) => g.lostByLookingAway, (x) => x.toFixed(1)) + ' / ' + gz(m, (g) => g.lostOther, (x) => x.toFixed(1)),
       ),
+      row('行き詰まりの回数', (m) => mean(out[m].map((a) => a.observation?.endReasons.stuck ?? 0)).toFixed(1)),
+      row('接近の対象の往復 (1 秒以内に元へ戻った)', (m) => (out[m][0]?.observation?.goals ? mean(out[m].map((a) => a.observation?.goals?.targetFlipBacks ?? 0)).toFixed(1) : '—')),
+      row('接近中に見失った獲物を 15 秒以内に食べた割合', (m) => {
+        const xs = out[m].map((a) => a.observation?.goals).filter((g) => g && g.lostTargets > 0).map((g) => g!.lostThenEaten / g!.lostTargets);
+        return xs.length ? pct(mean(xs)) : '—';
+      }),
+      row('(C1) 目的: 達成 / 変更 / 放棄 / 反射', (m) => {
+        const gs = out[m].map((a) => a.observation?.goals?.goals).filter((g) => g !== undefined);
+        if (!gs.length) return '—';
+        const o = (k: (typeof GOAL_OUTCOMES)[number][]) => mean(gs.map((g) => k.reduce((s, x) => s + g!.outcomes[x], 0))).toFixed(1);
+        return [o(['achieved']), o(['changed']), o(['abandoned-belief', 'abandoned-drive', 'abandoned-motor']), o(['reflex'])].join(' / ');
+      }),
+      row('(C1) 運動は終わったが目的を維持', (m) => {
+        const gs = out[m].map((a) => a.observation?.goals?.goals).filter((g) => g !== undefined);
+        return gs.length ? mean(gs.map((g) => g!.motorRestarts)).toFixed(1) : '—';
+      }),
       row('平均 空腹度 / 疲労度 / 好奇心', (m) =>
         !out[m][0]?.meanDrives ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
       ),
@@ -843,7 +905,24 @@ export class LabApp {
       rel,
       el('div', { class: 'legend' }, '「推定: 〜」は観察上の推定で、原因を断定するものではありません。'),
       ...(a.gaze.active ? this.gazeBlock(a) : []),
+      ...(a.goals.active ? this.goalBlock(a) : []),
     );
+  }
+
+  /** (C1) 接近の連続性と目的の記録 (観察側の記録) */
+  private goalBlock(a: Agent): HTMLElement[] {
+    const s = a.goals.summary();
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    add('接近の対象の切替', `${s.targetSwitches}回 (うち 1 秒以内に元へ戻った ${s.targetFlipBacks}回)`);
+    add('接近中に見失った', `${s.lostTargets}回 (うち 15 秒以内に同じ獲物を食べた ${s.lostThenEaten}回)`);
+    if (s.goals) {
+      const g = s.goals;
+      add('「対象に近づく」目的', `${g.approachGoals}回 / 平均 ${g.meanApproachSec === null ? '—' : g.meanApproachSec.toFixed(1)}秒 / 対象が見えていなかった時間 ${g.unseenShare === null ? '—' : (g.unseenShare * 100).toFixed(0)}%`);
+      add('運動は終わったが目的を維持', `${g.motorRestarts}回`);
+      add('目的の終わり方', GOAL_OUTCOMES.filter((o) => g.outcomes[o] > 0).map((o) => `${GOAL_OUTCOME_LABELS[o]} ${g.outcomes[o]}`).join(' / ') || '—');
+    }
+    return [el('h3', {}, '目的と接近'), kv, el('div', { class: 'legend' }, '放棄の理由は評価の内訳からの推定です。')];
   }
 
   /** (B1) 頭部と視線の観察 (観察側の記録) */

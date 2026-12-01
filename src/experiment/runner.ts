@@ -5,6 +5,7 @@ import type { LongTermSnapshot } from '../mind/memory';
 import { ABLATION_KEYS, MIND_MODELS, driveOptions, type Ablation, type MindModel } from '../mind/mind';
 import { OPTION_IDS } from '../mind/options';
 import { END_REASONS } from '../sim/observer';
+import { GOAL_OUTCOMES } from '../mind/goalBrain';
 import { APPROACH_OUTCOMES } from '../sim/relations';
 import { Simulation, type AgentTrialMetrics, type MindStore, type TrialMetrics } from '../sim/simulation';
 import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
@@ -269,6 +270,14 @@ function observationCells(o: AgentTrialMetrics['observation']): string[] {
   ];
 }
 
+function goalCells(g: NonNullable<AgentTrialMetrics['observation']>['goals']): string[] {
+  const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
+  const head = g ? [g.targetSwitches, g.targetFlipBacks, g.lostTargets, g.lostThenEaten].map(String) : ['', '', '', ''];
+  const c = g?.goals;
+  if (!c) return [...head, ...Array(4 + GOAL_OUTCOMES.length).fill('')];
+  return [...head, String(c.approachGoals), ...GOAL_OUTCOMES.map((o) => String(c.outcomes[o])), String(c.motorRestarts), n(c.meanApproachSec), n(c.unseenShare)];
+}
+
 const FIXATION_COLUMNS = ['fix_lt0_5', 'fix_0_5_1', 'fix_1_2', 'fix_2_4', 'fix_ge4'];
 
 function gazeCells(g: NonNullable<AgentTrialMetrics['observation']>['gaze']): string[] {
@@ -326,6 +335,9 @@ export function toCSV(result: ExperimentResult): string {
     'gaze_switches_per_min', 'fixation_median_s', ...FIXATION_COLUMNS, 'head_turned_share', 'mean_head_deg',
     'body_scans_per_min', 'cells_seen', 'cells_per_m', 'first_sight_s', 'sightings_per_min',
     'approach_choices', 'off_front_share', 'lost_looking_away', 'lost_other',
+    // v0.2.0-dev.8 で末尾に追加 (C1 目的と接近の観察。接近の連続性は v0.2 系の知能、目的の列は C1 のみ値が入る)
+    'approach_target_switches', 'approach_target_flipbacks', 'approach_lost', 'approach_lost_then_eaten',
+    'approach_goals', ...GOAL_OUTCOMES.map((o) => `goal_${o.replace('-', '_')}`), 'motor_restarts', 'approach_goal_mean_s', 'approach_goal_unseen_share',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -341,6 +353,7 @@ export function toCSV(result: ExperimentResult): string {
         ...observationCells(a.observation),
         ...relationCells(a.observation?.relations),
         ...gazeCells(a.observation?.gaze),
+        ...goalCells(a.observation?.goals),
       ].join(','),
     ),
   );

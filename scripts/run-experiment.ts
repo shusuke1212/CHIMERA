@@ -7,6 +7,7 @@
  *   npm run experiment -- --mind v0.2              (v0.2 の知能。既定は v0.1)
  *   npm run experiment -- --mind r0 --ablate site  (研究用モデル + 比較条件。spatial,sighting,site,persistence)
  *   npm run experiment -- --mind b1 --ablate head  (B1 で頭を正面に固定した比較条件)
+ *   npm run experiment -- --mind c1 --ablate goal  (C1 で目的の保持を外した比較条件 = B1。motorfail: 運動の失敗を評価に入れない)
  * 結果は results/ に JSON と CSV で保存される。
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -43,13 +44,13 @@ if (arg('mode')) cfg.mode = arg('mode') as MindMode;
 if (arg('smell')) cfg.smell = arg('smell') === 'on';
 if (arg('mind')) {
   const m = arg('mind')!;
-  const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1' };
+  const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1', c1: 'c1' };
   if (!known[m]) throw new Error(`--mind must be one of ${Object.keys(known).join(', ')}`);
   cfg.mindModel = known[m];
 }
-// 研究用モデルの比較条件: --ablate spatial,sighting,site,persistence,head (研究用モデルのみ。head は B1 のみ)
+// 研究用モデルの比較条件: --ablate spatial,sighting,site,persistence,head,goal,motorfail (研究用モデルのみ。head は B1・C1、goal・motorfail は C1 のみ)
 if (arg('ablate')) {
-  const map: Record<string, keyof Ablation> = { spatial: 'spatialHistory', sighting: 'sightingMemory', site: 'siteMemory', persistence: 'persistence', head: 'head' };
+  const map: Record<string, keyof Ablation> = { spatial: 'spatialHistory', sighting: 'sightingMemory', site: 'siteMemory', persistence: 'persistence', head: 'head', goal: 'goalRetention', motorfail: 'motorFailure' };
   cfg.ablation = {};
   for (const k of arg('ablate')!.split(',')) {
     if (!map[k]) throw new Error(`--ablate must be a comma list of ${Object.keys(map).join(', ')}`);
