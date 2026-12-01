@@ -126,6 +126,8 @@ interface Episode {
   ref: unknown;
   start: Vec2;
   heading: number;
+  /** (B1) 開始時の視線の向き */
+  gaze: number;
   goal: Vec2 | null;
   travelled: number;
 }
@@ -149,10 +151,10 @@ export class RelationObserver {
   ) {}
 
   /** 行動が始まった直後に呼ぶ */
-  onDecide(world: World, pos: Vec2, heading: number): void {
+  onDecide(world: World, pos: Vec2, heading: number, gaze = heading): void {
     const cur = this.brain.current;
     if (cur && APPROACH_ACTIONS.includes(cur.id) && (!this.ep || this.ep.ref !== cur)) {
-      this.ep = { ref: cur, start: { ...pos }, heading, goal: cur.target ? { ...cur.target } : null, travelled: 0 };
+      this.ep = { ref: cur, start: { ...pos }, heading, gaze, goal: cur.target ? { ...cur.target } : null, travelled: 0 };
     }
     if (cur && this.ep && !this.ep.goal && cur === this.ep.ref && cur.target) this.ep.goal = { ...cur.target };
     void world;
@@ -180,7 +182,7 @@ export class RelationObserver {
           // 開始位置からまっすぐ行ける、経路上で最も先の点 = 最初に目指すべき中継点
           let waypoint = path[0];
           for (const p of path) if (straightPassable(world, ep.start, p, this.radius)) waypoint = p;
-          const seen = inView({ pos: ep.start, heading: ep.heading }, this.senses, world, waypoint);
+          const seen = inView({ pos: ep.start, heading: ep.heading, gaze: ep.gaze }, this.senses, world, waypoint);
           outcome = seen ? 'goal' : 'perception';
         }
       }

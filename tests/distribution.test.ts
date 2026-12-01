@@ -57,7 +57,10 @@ describe('build info and experiment metadata', () => {
     expect(cols.indexOf('ablated')).toBe(cols.indexOf('mean_curiosity') + 1);
     expect(cols.indexOf('persistence_holds')).toBe(cols.indexOf('contacts') - 1);
     // v0.2.0-dev.5 で末尾に追加 (B0)
-    expect(cols.at(-1)).toBe('detour_ratio');
+    expect(cols.indexOf('detour_ratio')).toBe(cols.indexOf('gaze_switches_per_min') - 1);
+    // v0.2.0-dev.7 で末尾に追加 (B1 頭部と視線)
+    expect(cols.at(-1)).toBe('lost_other');
+    expect(row.split(',').length).toBe(cols.length);
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });
 });

@@ -8,6 +8,10 @@ export interface BodyParams {
   /** rad/s */
   turnRate: number;
   accel: number;
+  /** (B1) 頭を体の正面から左右に回せる範囲 (rad)。この範囲を超える方向は体ごと回らないと見えない */
+  headRange: number;
+  /** (B1) 頭を回す速さ (rad/s)。体を回すより速い */
+  headTurnRate: number;
 }
 
 export interface SenseParams {
@@ -80,7 +84,8 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
   monkey: {
     species: 'monkey',
     label: 'サル型',
-    body: { radius: 0.35, walkSpeed: 1.6, runSpeed: 3.2, turnRate: 3.5, accel: 6 },
+    // 頭部 (B1): ±110°、体の旋回の 2 倍の速さ (仮置き)
+    body: { radius: 0.35, walkSpeed: 1.6, runSpeed: 3.2, turnRate: 3.5, accel: 6, headRange: (110 * Math.PI) / 180, headTurnRate: 7.0 },
     senses: { visionRange: 12, fovDeg: 160, smellRange: 2.5, smellSensitivity: 0.6, noise: 0.15, eyeHeight: 0.8 },
     physiology: { maxEnergy: 100, startEnergy: 70, metabolism: 0.4, moveCost: 0.25 },
     mind: {
@@ -98,7 +103,8 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
   cat: {
     species: 'cat',
     label: 'ネコ型',
-    body: { radius: 0.3, walkSpeed: 1.4, runSpeed: 4.2, turnRate: 4.5, accel: 9 },
+    // 頭部 (B1): ±90°、体の旋回の 2 倍の速さ (仮置き)
+    body: { radius: 0.3, walkSpeed: 1.4, runSpeed: 4.2, turnRate: 4.5, accel: 9, headRange: (90 * Math.PI) / 180, headTurnRate: 9.0 },
     senses: { visionRange: 9, fovDeg: 200, smellRange: 6, smellSensitivity: 1.4, noise: 0.25, eyeHeight: 0.45 },
     physiology: { maxEnergy: 100, startEnergy: 70, metabolism: 0.35, moveCost: 0.22 },
     mind: {

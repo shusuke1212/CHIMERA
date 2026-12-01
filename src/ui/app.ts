@@ -1,4 +1,5 @@
 import type { Agent } from '../agent/agent';
+import { wrapAngle } from '../core/math';
 import type { Species } from '../core/types';
 import {
   DEFAULT_CONFIG,
@@ -19,7 +20,8 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { FIXATION_BIN_LABELS } from '../sim/gaze';
 import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
 import { APPROACH_LABELS, APPROACH_OUTCOMES } from '../sim/relations';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
@@ -38,6 +40,26 @@ const nowIso = () => new Date().toISOString();
 /** 実験場の URL (記録用)。クエリとハッシュは含めない */
 const siteUrl = () => (typeof location === 'undefined' ? null : `${location.origin}${location.pathname}`);
 const CHANNEL = channelFromPath(typeof location === 'undefined' ? '' : location.pathname);
+
+/** 画面の条件から比較条件を作る。研究用モデル以外は無し。「頭を正面に固定」は B1 のときだけ */
+function ablationFor(model: MindModel, prev: Ablation | undefined, headFixed: boolean): Ablation | undefined {
+  if (!isResearchModel(model)) return undefined;
+  const { head: _head, ...rest } = prev ?? {};
+  const next: Ablation = { ...rest, ...(model === 'b1' && headFixed ? { head: false } : {}) };
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/** 比較表の列: 画面で選べる知能 + B1 で頭を正面に固定した比較条件 */
+interface CompareColumn {
+  key: string;
+  label: string;
+  model: MindModel;
+  ablation?: Ablation;
+}
+const COMPARE_COLUMNS: CompareColumn[] = [
+  ...UI_MIND_MODELS.map((m) => ({ key: m, label: m === 'v0.1' ? 'v0.1 (基準)' : MIND_MODEL_SHORT[m], model: m })),
+  { key: 'b1-head-fixed', label: 'B1 頭固定', model: 'b1', ablation: { head: false } },
+];
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text = '') => {
   const e = document.createElement(tag);
@@ -158,7 +180,7 @@ export class LabApp {
   private busy = false;
   private lastLoggedEvents = -1;
   private ui!: Record<
-    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
+    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'mapTitle' | 'mapLegend' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
     HTMLElement
   > & { start: HTMLButtonElement; pause: HTMLButtonElement; controls: Record<string, HTMLInputElement | HTMLSelectElement> };
 
@@ -189,6 +211,7 @@ export class LabApp {
       mindModel: a.mindModel,
       drives: a.brain instanceof DriveBrain ? a.brain.drives.levels() : null,
       action: a.brain.current?.id ?? null,
+      head: a.body.headAngle,
     };
   }
 
@@ -318,6 +341,7 @@ export class LabApp {
     const mind = el('select');
     for (const m of UI_MIND_MODELS) mind.append(el('option', { value: m }, MIND_MODEL_LABELS[m]));
     const learning = check(false);
+    const headFixed = check(false);
     const purpose = el('p', { class: 'purpose' });
     p.append(
       lab('施設', scenario),
@@ -326,6 +350,7 @@ export class LabApp {
       lab('乱数シード', seed),
       lab('知能', mind),
       lab('学習 (経験学習・v0.1 のみ)', learning),
+      lab('頭を正面に固定 (B1 の比較条件)', headFixed),
     );
     const onCfg = () =>
       this.applyConfig({
@@ -335,10 +360,11 @@ export class LabApp {
         species: species.value as Species,
         seed: Number(seed.value) || 0,
         mindModel: mind.value as MindModel,
+        ablation: ablationFor(mind.value as MindModel, this.cfg.ablation, headFixed.checked),
         // v0.2 の知能は学習しない (E1 の範囲外)
         mode: learning.checked && mind.value === 'v0.1' ? 'hybrid' : 'rule-only',
       });
-    for (const c of [scenario, species, mind, seed, learning]) c.addEventListener('change', onCfg);
+    for (const c of [scenario, species, mind, seed, learning, headFixed]) c.addEventListener('change', onCfg);
 
     const io = el('div', { class: 'row' });
     const saveCond = el('button', {}, '条件を保存');
@@ -416,13 +442,15 @@ export class LabApp {
     const drives = el('div');
     const decision = el('div');
     const map = el('canvas', { class: 'map' });
+    const mapTitle = el('h3', {}, '探索履歴 (記憶マップ)');
+    const mapLegend = el('div', { class: 'legend' }, '青: 滞在した場所 / 黄: 最後に確認したターゲット / 白: 現在地');
     p.append(
       el('h2', { class: 'perceived' }, '動物の認識 — 動物が知っていること'),
       drives,
       perceived,
-      el('h3', {}, '探索履歴 (記憶マップ)'),
+      mapTitle,
       map,
-      el('div', { class: 'legend' }, '青: 滞在した場所 / 黄: 最後に確認したターゲット / 白: 現在地'),
+      mapLegend,
       decision,
     );
 
@@ -459,8 +487,8 @@ export class LabApp {
     this.viewport.append(overlay, legend);
 
     this.ui = {
-      purpose, status, perceived, drives, decision, truth, map, results, compare, log, info, overlay, start, pause,
-      controls: { scenario, species, mind, seed, learning },
+      purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, results, compare, log, info, overlay, start, pause,
+      controls: { scenario, species, mind, seed, learning, headFixed },
     };
     this.syncControls();
     this.renderResults();
@@ -474,6 +502,8 @@ export class LabApp {
     (c.mind as HTMLSelectElement).value = this.cfg.mindModel ?? 'v0.1';
     (c.learning as HTMLInputElement).checked = this.cfg.mode !== 'rule-only';
     (c.learning as HTMLInputElement).disabled = (this.cfg.mindModel ?? 'v0.1') !== 'v0.1';
+    (c.headFixed as HTMLInputElement).checked = this.cfg.ablation?.head === false;
+    (c.headFixed as HTMLInputElement).disabled = this.cfg.mindModel !== 'b1';
   }
 
   // ---------- パネルの更新 ----------
@@ -487,7 +517,8 @@ export class LabApp {
     this.ui.status.textContent = `${RUN_LABEL[this.state]} · 試行 #${this.trial} · 試行シード ${s.opts.seed} · 実験時間 ${s.time.toFixed(1)} / ${s.scenario.duration}s`;
     const model = this.cfg.mindModel ?? 'v0.1';
     const learn = model === 'v0.1' ? ` · 学習${this.cfg.mode === 'rule-only' ? 'OFF' : 'ON'}` : '';
-    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${MIND_MODEL_SHORT[model]}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
+    const fixed = model === 'b1' && this.cfg.ablation?.head === false ? ' (頭を正面に固定)' : '';
+    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${MIND_MODEL_SHORT[model]}${fixed}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
     this.renderDrives(a);
     this.renderPerceived(a);
     this.renderDecision(a);
@@ -508,6 +539,13 @@ export class LabApp {
     add('移動目標', cur?.target ? xz(cur.target) : '—');
     add('エネルギー', `${a.energy.toFixed(1)} / ${a.profile.physiology.maxEnergy}`);
     add('視覚センサー', `視野角 ${sen.fovDeg}° / 視認距離 ${sen.visionRange}m`);
+    // (B1) 頭の向き (固有感覚) と注視
+    const headRange = deg(a.profile.body.headRange);
+    add('頭の向き', p?.head !== undefined && a.mindModel === 'b1' ? `${deg(p.head)} (体の正面から。回せる範囲 ±${headRange})` : '正面 (頭は動かさない)');
+    if (a.brain instanceof DriveBrain && a.brain.attention && a.brain.attention.target !== null) {
+      const at = a.brain.attention;
+      add('注視', `${deg(wrapAngle(at.target! - a.body.heading))} の方向を ${(this.sim.time - at.since).toFixed(1)}秒 / 切り替え ${at.switches}回`);
+    }
     add('嗅覚センサー', this.cfg.smell ? (p ? p.smell.intensity.toFixed(2) : '—') : 'OFF');
     add('体性感覚', p ? `${p.blocked ? '前方に障害物' : '前方クリア'}${p.stuck ? ' / 行き詰まり' : ''}` : '—');
     // (B0) 接触と奥行き (動物が感じている情報)
@@ -539,6 +577,7 @@ export class LabApp {
   private renderDecision(a: Agent): void {
     if (a.brain instanceof DriveBrain) {
       this.renderDriveDecision(a.brain);
+      if (a.brain.attention) this.ui.decision.append(this.renderGaze(a.brain));
       this.ui.decision.append(this.renderActionHistory(a));
       return;
     }
@@ -565,6 +604,30 @@ export class LabApp {
       t.append(tr);
     });
     this.ui.decision.replaceChildren(el('h3', {}, `行動選択の内訳 (${d.time.toFixed(1)}s, 灰色 = 選べない)`), t, this.renderActionHistory(a));
+  }
+
+  /** (B1) 視線の候補の評価 (上位 5 方向)。見る価値 = 好奇心 × 不確かさ + 空腹 × 食べ物の期待 + 進行方向 − 向きを変える負担 */
+  private renderGaze(b: DriveBrain): HTMLElement {
+    const at = b.attention!;
+    const d = b.drives;
+    const cur = at.target === null || !b.lastPercept ? null : wrapAngle(at.target - b.lastPercept.heading);
+    const f = (x: number) => x.toFixed(2);
+    const top = [...at.last].sort((x, y) => y.total - x.total).slice(0, 5);
+    const rows = top.map((c) => [
+      `${deg(c.rel)}${cur !== null && Math.abs(c.rel - cur) < 0.05 ? ' (注視中)' : ''}`,
+      f(d.curiosity * c.uncertainty),
+      f(d.hunger * c.food),
+      f(c.motion),
+      f(-c.turn),
+      f(c.total),
+    ]);
+    const box = el('div');
+    box.append(
+      el('h3', {}, '視線の候補の評価 (上位5方向)'),
+      table(['方向', '好奇心×不確かさ', '空腹×食べ物', '進行方向', '負担', '合計'], rows, '—'),
+      el('div', { class: 'legend' }, '方向は体の正面から。注視は最低 0.4 秒続き、合計が今の方向を一定以上上回ったときだけ切り替わります。'),
+    );
+    return box;
   }
 
   /** 行動の記録 (R0): 直近の行動の終了理由・継続時間・実際に移動していた時間 */
@@ -664,17 +727,18 @@ export class LabApp {
     if (this.busy) return;
     this.busy = true;
     this.state = 'stopped';
-    const out = Object.fromEntries(UI_MIND_MODELS.map((m) => [m, []])) as unknown as Record<MindModel, AgentTrialMetrics[]>;
+    const out = Object.fromEntries(COMPARE_COLUMNS.map((c) => [c.key, []])) as unknown as Record<string, AgentTrialMetrics[]>;
     const csv: string[] = [];
-    for (const model of UI_MIND_MODELS) {
-      const cfg: ExperimentConfig = { ...this.cfg, mindModel: model, ablation: undefined, mode: model === 'v0.1' ? this.cfg.mode : 'rule-only' };
+    for (const col of COMPARE_COLUMNS) {
+      const model = col.model;
+      const cfg: ExperimentConfig = { ...this.cfg, mindModel: model, ablation: col.ablation, mode: model === 'v0.1' ? this.cfg.mode : 'rule-only' };
       const minds = new Map<string, MindStore>();
       const trials: TrialRecord[] = [];
       for (let i = 0; i < n; i++) {
-        this.ui.info.textContent = `比較中… ${MIND_MODEL_SHORT[model]} ${i + 1}/${n}`;
+        this.ui.info.textContent = `比較中… ${col.label} ${i + 1}/${n}`;
         const t = { ...runTrial(cfg, i, minds), recordedAt: nowIso() };
         trials.push(t);
-        out[model].push(t.agents[0]);
+        out[col.key].push(t.agents[0]);
         await new Promise((r) => setTimeout(r, 0));
       }
       const c = toCSV(buildResult(cfg, trials, minds, { startedAt: this.startedAt, savedAt: nowIso(), site: siteUrl(), channel: CHANNEL })).trimEnd().split('\n');
@@ -686,17 +750,22 @@ export class LabApp {
     this.resetTrial();
   }
 
-  private renderComparison(out: Record<MindModel, AgentTrialMetrics[]>, n: number, csv: string): void {
+  private renderComparison(out: Record<string, AgentTrialMetrics[]>, n: number, csv: string): void {
     const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
-    const share = (m: MindModel, ids: OptionId[]) => mean(out[m].map((a) => ids.reduce((s, id) => s + (a.timeShare?.[id] ?? 0), 0)));
+    const share = (m: string, ids: OptionId[]) => mean(out[m].map((a) => ids.reduce((s, id) => s + (a.timeShare?.[id] ?? 0), 0)));
     const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
-    const firsts = (m: MindModel) => mean(out[m].map((a) => a.timeToFirstFood).filter((x): x is number => x !== null));
-    const perMin = (m: MindModel) => mean(out[m].map((a) => Object.values(a.optionCounts).reduce((s, x) => s + x, 0) / (a.survivalTime / 60)));
-    const endShare = (m: MindModel, r: (typeof END_REASONS)[number]) => {
+    const firsts = (m: string) => mean(out[m].map((a) => a.timeToFirstFood).filter((x): x is number => x !== null));
+    const perMin = (m: string) => mean(out[m].map((a) => Object.values(a.optionCounts).reduce((s, x) => s + x, 0) / (a.survivalTime / 60)));
+    const endShare = (m: string, r: (typeof END_REASONS)[number]) => {
       const tot = out[m].reduce((s, a) => s + END_REASONS.reduce((x, k) => x + (a.observation?.endReasons[k] ?? 0), 0), 0);
       return tot > 0 ? out[m].reduce((s, a) => s + (a.observation?.endReasons[r] ?? 0), 0) / tot : 0;
     };
-    const row = (label: string, f: (m: MindModel) => string) => [label, ...UI_MIND_MODELS.map((m) => f(m))];
+    const row = (label: string, f: (m: string) => string) => [label, ...COMPARE_COLUMNS.map((c) => f(c.key))];
+    // (B1) 頭部と視線の指標 (B1 の列だけ値が入る)
+    const gz = (m: string, f: (g: NonNullable<NonNullable<AgentTrialMetrics['observation']>['gaze']>) => number | null, fmt: (x: number) => string) => {
+      const xs = out[m].map((a) => (a.observation?.gaze ? f(a.observation.gaze) : null)).filter((x): x is number => x !== null);
+      return xs.length ? fmt(mean(xs)) : '—';
+    };
     const rows = [
       row('ターゲット到達数 (平均)', (m) => mean(out[m].map((a) => a.foodEaten)).toFixed(1)),
       row('最初の到達まで (秒)', (m) => (Number.isNaN(firsts(m)) ? '-' : firsts(m).toFixed(1))),
@@ -717,6 +786,16 @@ export class LabApp {
       row('接近の失敗 (推定: 知覚 / 目標選択 / 身体)', (m) =>
         (['perception', 'goal', 'body'] as const).map((k) => mean(out[m].map((a) => a.observation?.relations?.approaches[k] ?? 0)).toFixed(1)).join(' / '),
       ),
+      row('視線の切り替え (毎分)', (m) => gz(m, (g) => g.switchesPerMin, (x) => x.toFixed(1))),
+      row('注視の長さ (中央値・秒)', (m) => gz(m, (g) => g.fixationMedian, (x) => x.toFixed(1))),
+      row('頭が横を向いていた時間', (m) => gz(m, (g) => g.headTurnedShare, pct)),
+      row('体ごと見回した回数 (毎分)', (m) => gz(m, (g) => g.bodyScansPerMin, (x) => x.toFixed(1))),
+      row('移動 1m あたりに見えた区画', (m) => gz(m, (g) => g.cellsPerMeter, (x) => x.toFixed(1))),
+      row('最初にターゲットが見えるまで (秒)', (m) => gz(m, (g) => g.firstSight, (x) => x.toFixed(1))),
+      row('正面以外で見つけたターゲットへの選択', (m) => gz(m, (g) => g.offFrontShare, pct)),
+      row('接近中に見失った (視線が外れて / その他)', (m) =>
+        gz(m, (g) => g.lostByLookingAway, (x) => x.toFixed(1)) + ' / ' + gz(m, (g) => g.lostOther, (x) => x.toFixed(1)),
+      ),
       row('平均 空腹度 / 疲労度 / 好奇心', (m) =>
         !out[m][0]?.meanDrives ? '—' : ['hunger', 'fatigue', 'curiosity'].map((k) => mean(out[m].map((a) => a.meanDrives?.[k as 'hunger'] ?? NaN)).toFixed(2)).join(' / '),
       ),
@@ -725,7 +804,7 @@ export class LabApp {
     dl.onclick = () => saveFile(`chimera_compare_${this.cfg.scenarioId}_${this.cfg.species}_seed${this.cfg.seed}_${n}trials.csv`, csv, 'text/csv');
     this.ui.compare.replaceChildren(
       el('div', { class: 'legend' }, `${this.sim.scenario.name} / ${PROFILES[this.cfg.species].label} / シード ${this.cfg.seed} / 各 ${n} 試行`),
-      table(['指標', ...UI_MIND_MODELS.map((m) => (m === 'v0.1' ? 'v0.1 (基準)' : MIND_MODEL_SHORT[m]))], rows, ''),
+      table(['指標', ...COMPARE_COLUMNS.map((c) => c.label)], rows, ''),
       dl,
     );
   }
@@ -733,7 +812,7 @@ export class LabApp {
   private renderTruth(a: Agent): void {
     const seenIds = new Set(a.brain.lastPercept?.visible.map((o) => o.id) ?? []);
     const kv = el('div', { class: 'kv' });
-    kv.append(el('span', {}, '実験体の真の位置'), el('span', {}, `${xz(a.body.pos)} 向き ${deg(a.body.heading)} 速度 ${a.body.speed.toFixed(2)}m/s`));
+    kv.append(el('span', {}, '実験体の真の位置'), el('span', {}, `${xz(a.body.pos)} 向き ${deg(a.body.heading)} 頭 ${deg(a.body.headAngle)} 速度 ${a.body.speed.toFixed(2)}m/s`));
     const est = new Map((a.brain.lastPercept?.visible ?? []).map((o) => [o.id, o.pos]));
     const t = table(
       ['ID', '真の位置', '状態', '推定誤差'],
@@ -763,7 +842,24 @@ export class LabApp {
       el('h3', {}, '個体と環境の物理的な関係'),
       rel,
       el('div', { class: 'legend' }, '「推定: 〜」は観察上の推定で、原因を断定するものではありません。'),
+      ...(a.gaze.active ? this.gazeBlock(a) : []),
     );
+  }
+
+  /** (B1) 頭部と視線の観察 (観察側の記録) */
+  private gazeBlock(a: Agent): HTMLElement[] {
+    const g = a.gaze.summary();
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    add('視線の切り替え', `${g.switchesPerMin.toFixed(1)}回/分`);
+    add('注視の長さ', g.fixationMedian === null ? '—' : `中央値 ${g.fixationMedian.toFixed(1)}秒 (${FIXATION_BIN_LABELS.map((l, i) => `${l} ${g.fixationBins[i]}`).join(' / ')})`);
+    add('頭が横を向いていた時間', `${(g.headTurnedShare * 100).toFixed(0)}% (15°以上) / 平均 ${g.meanHeadDeg.toFixed(0)}°`);
+    add('体ごと見回した回数', `${g.bodyScansPerMin.toFixed(1)}回/分`);
+    add('見えた地面', `${g.cellsSeen}区画 (移動 1m あたり ${g.cellsPerMeter.toFixed(1)})`);
+    add('最初にターゲットが見えた', g.firstSight === null ? '—' : `${g.firstSight.toFixed(1)}秒`);
+    add('正面以外で見つけたターゲットへ', g.offFrontShare === null ? '—' : `${(g.offFrontShare * 100).toFixed(0)}% (${g.approachChoices}回中)`);
+    add('接近中に見失った', `視線が外れて ${g.lostByLookingAway}回 / その他 ${g.lostOther}回`);
+    return [el('h3', {}, '頭部と視線'), kv];
   }
 
   private renderMap(a: Agent): void {
@@ -775,11 +871,27 @@ export class LabApp {
     }
     const ctx = c.getContext('2d')!;
     const img = ctx.createImageData(m.cols, m.rows);
+    // (B1) 空間の知識を持つ知能では、区画ごとの今の確かさ (最後に見てからの時間で薄れる) を表示する
+    const k = a.brain instanceof DriveBrain ? a.brain.knowledge : null;
+    const kTitle = k ? '空間の知識 (確かさ)' : '探索履歴 (記憶マップ)';
+    if (this.ui.mapTitle.textContent !== kTitle) {
+      this.ui.mapTitle.textContent = kTitle;
+      this.ui.mapLegend.textContent = k
+        ? '緑: 最近よく見た区画 (確かさが高い) / 暗い: 見ていない・時間がたった区画 / 黄: 最後に確認したターゲット / 白: 現在地'
+        : '青: 滞在した場所 / 黄: 最後に確認したターゲット / 白: 現在地';
+    }
     for (let i = 0; i < m.visits.length; i++) {
-      const v = Math.min(1, Math.log1p(m.visits[i]) / 3);
-      img.data[i * 4] = 18 + v * 30;
-      img.data[i * 4 + 1] = 22 + v * 110;
-      img.data[i * 4 + 2] = 28 + v * 210;
+      if (k && k.cols === m.cols && k.rows === m.rows) {
+        const v = k.currentCertainty(i, this.sim.time);
+        img.data[i * 4] = 18 + v * 40;
+        img.data[i * 4 + 1] = 22 + v * 200;
+        img.data[i * 4 + 2] = 28 + v * 90;
+      } else {
+        const v = Math.min(1, Math.log1p(m.visits[i]) / 3);
+        img.data[i * 4] = 18 + v * 30;
+        img.data[i * 4 + 1] = 22 + v * 110;
+        img.data[i * 4 + 2] = 28 + v * 210;
+      }
       img.data[i * 4 + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);

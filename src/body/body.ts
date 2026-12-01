@@ -9,11 +9,13 @@ export type Gait = 'walk' | 'run';
 /**
  * 心 (Mind) が身体に出せる命令。運動制御の中身 (旋回・加減速・障害物回避・衝突) は
  * このモジュールで事前実装されており、学習対象には含めない。
+ * (B1) look: 見る方向 (世界座標の角度)。頭はこの方向へ、回せる範囲の中で回る。
+ * 省略すると頭は正面 (体の向き) に戻る。v0.1・v0.2・R1 の知能は省略するので、頭は常に正面のまま。
  */
 export type MotorCommand =
-  | { kind: 'idle' }
-  | { kind: 'goto'; target: Vec2; gait: Gait }
-  | { kind: 'turn'; direction: 1 | -1 };
+  | { kind: 'idle'; look?: number }
+  | { kind: 'goto'; target: Vec2; gait: Gait; look?: number }
+  | { kind: 'turn'; direction: 1 | -1; look?: number };
 
 const ARRIVE_DIST = 0.45;
 const STUCK_SECONDS = 2.5;
@@ -35,6 +37,11 @@ export class Body {
    * 記録するだけで、動きは変えない。
    */
   contactAngle: number | null = null;
+  /**
+   * (B1) 頭の向き (体の向きに対する相対角、rad)。知覚の視野はこの向き (視線) で判定する。
+   * 命令に見る方向が無いときは正面 (0) に戻る。正面のままなら値は厳密に 0 で、既存の挙動は変わらない。
+   */
+  headAngle = 0;
   cmd: MotorCommand = { kind: 'idle' };
 
   private bestDist = Infinity;
@@ -51,6 +58,11 @@ export class Body {
 
   get radius(): number {
     return this.params.radius;
+  }
+
+  /** (B1) 視線の向き (世界座標の角度) = 体の向き + 頭の向き */
+  get gaze(): number {
+    return this.headAngle === 0 ? this.heading : wrapAngle(this.heading + this.headAngle);
   }
 
   get gait(): Gait | null {
@@ -128,6 +140,22 @@ export class Body {
     }
     this.lastStepDistance = dist(before, this.pos);
     this.distance += this.lastStepDistance;
+    this.stepHead(dt);
+  }
+
+  /**
+   * (B1) 頭を見る方向へ回す。回せる範囲を超える方向は範囲の端まで (体ごと回るかは心が決める)。
+   * 体が回っても頭の相対角はそのままなので、視線は体と一緒に動き、次のステップで見る方向へ戻される。
+   * 頭を回すことにエネルギーの消費は無い (体のその場での旋回も同じく消費しない)。
+   */
+  private stepHead(dt: number): void {
+    const p = this.params;
+    const look = this.cmd.look;
+    const want = look === undefined ? 0 : clamp(wrapAngle(look - this.heading), -p.headRange, p.headRange);
+    if (want === this.headAngle) return;
+    const d = want - this.headAngle;
+    const max = p.headTurnRate * dt;
+    this.headAngle = Math.abs(d) <= max ? want : this.headAngle + Math.sign(d) * max;
   }
 
   /** 目標方向が塞がっていれば、近い角度で通れる方向を探す (ひげセンサー式の回避)。 */

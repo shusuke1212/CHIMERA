@@ -6,6 +6,8 @@ export interface AgentMesh {
   root: THREE.Group;
   legs: THREE.Object3D[];
   tail: THREE.Object3D;
+  /** (B1) 頭部。首の位置を軸に、実際の頭の向きだけ回す (見た目の演出はしない) */
+  head: THREE.Object3D;
   setDimmed(d: boolean): void;
 }
 
@@ -39,6 +41,13 @@ export function createAgentMesh(species: Species): AgentMesh {
   };
   const legs: THREE.Object3D[] = [];
   let tail: THREE.Object3D;
+  // 首の位置 (体の前寄り) を軸に回る頭部。頭・顔・耳はこの中に置く
+  const neck = new THREE.Group();
+  root.add(neck);
+  const onHead = (mesh: THREE.Object3D, x: number, y: number, z: number) => {
+    mesh.position.set(x - neck.position.x, y, z);
+    neck.add(mesh);
+  };
 
   if (species === 'monkey') {
     const fur = m(0x8b5a2b);
@@ -46,17 +55,10 @@ export function createAgentMesh(species: Species): AgentMesh {
     const body = ellipsoid(0.32, 0.28, 0.22, fur);
     body.position.y = 0.55;
     root.add(body);
-    const head = ellipsoid(0.17, 0.16, 0.16, fur);
-    head.position.set(0.3, 0.82, 0);
-    root.add(head);
-    const face = ellipsoid(0.06, 0.11, 0.12, skin);
-    face.position.set(0.43, 0.8, 0);
-    root.add(face);
-    for (const s of [-1, 1]) {
-      const ear = ellipsoid(0.03, 0.06, 0.05, skin);
-      ear.position.set(0.28, 0.86, s * 0.17);
-      root.add(ear);
-    }
+    neck.position.x = 0.24;
+    onHead(ellipsoid(0.17, 0.16, 0.16, fur), 0.3, 0.82, 0);
+    onHead(ellipsoid(0.06, 0.11, 0.12, skin), 0.43, 0.8, 0);
+    for (const s of [-1, 1]) onHead(ellipsoid(0.03, 0.06, 0.05, skin), 0.28, 0.86, s * 0.17);
     // 前肢は長め、後肢は短め
     for (const [x, z, l] of [[0.18, 0.14, 0.5], [0.18, -0.14, 0.5], [-0.18, 0.14, 0.38], [-0.18, -0.14, 0.38]] as const) {
       const p = leg(l, 0.045, fur);
@@ -79,17 +81,10 @@ export function createAgentMesh(species: Species): AgentMesh {
     const body = ellipsoid(0.34, 0.16, 0.15, fur);
     body.position.y = 0.36;
     root.add(body);
-    const head = ellipsoid(0.13, 0.12, 0.13, fur);
-    head.position.set(0.38, 0.5, 0);
-    root.add(head);
-    const muzzle = ellipsoid(0.05, 0.04, 0.06, light);
-    muzzle.position.set(0.5, 0.47, 0);
-    root.add(muzzle);
-    for (const s of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.1, 4), fur);
-      ear.position.set(0.36, 0.64, s * 0.07);
-      root.add(ear);
-    }
+    neck.position.x = 0.3;
+    onHead(ellipsoid(0.13, 0.12, 0.13, fur), 0.38, 0.5, 0);
+    onHead(ellipsoid(0.05, 0.04, 0.06, light), 0.5, 0.47, 0);
+    for (const s of [-1, 1]) onHead(new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.1, 4), fur), 0.36, 0.64, s * 0.07);
     for (const [x, z] of [[0.22, 0.09], [0.22, -0.09], [-0.22, 0.09], [-0.22, -0.09]] as const) {
       const p = leg(0.3, 0.035, fur);
       p.position.set(x, 0.32, z);
@@ -110,6 +105,7 @@ export function createAgentMesh(species: Species): AgentMesh {
     root,
     legs,
     tail,
+    head: neck,
     setDimmed(d: boolean) {
       for (const x of mats) {
         x.transparent = d;
