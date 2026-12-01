@@ -204,6 +204,8 @@ export class SceneView {
       if (!mesh) continue;
       mesh.root.position.set(a.body.pos.x, 0, a.body.pos.z);
       mesh.root.rotation.y = -a.body.heading;
+      // (B1) 実際の頭の向き (身体の状態) をそのまま表示する
+      mesh.head.rotation.y = -a.body.headAngle;
       mesh.setDimmed(!a.alive);
       // 歩行アニメーション (見た目のみ)
       const phase = (this.gaitPhase.get(a.id) ?? 0) + a.body.speed * realDt * 6;
@@ -220,7 +222,7 @@ export class SceneView {
     if (subject && layers.vision && subject.alive) {
       const s = subject.profile.senses;
       // 位置・向き・施設が前の描画と同じなら作り直さない (一時停止中やスマートフォンでの負荷を抑える)
-      const key = `${subject.id}|${subject.body.pos.x}|${subject.body.pos.z}|${subject.body.heading}|${s.fovDeg}|${s.visionRange}|${s.eyeHeight}`;
+      const key = `${subject.id}|${subject.body.pos.x}|${subject.body.pos.z}|${subject.body.gaze}|${s.fovDeg}|${s.visionRange}|${s.eyeHeight}`;
       if (key !== this.visionKey || sim.world !== this.visionWorld) {
         this.visionCone.geometry.dispose();
         this.visionCone.geometry = this.visionFan(sim, subject, (s.fovDeg * Math.PI) / 180, s.visionRange);
@@ -307,7 +309,8 @@ export class SceneView {
 
   /** 遮蔽を反映した視野の扇形 (ワールド座標)。実際の知覚と同じ判定で、見える区間だけを塗る (死角は塗らない)。 */
   private visionFan(sim: Simulation, a: Agent, fov: number, range: number): THREE.BufferGeometry {
-    const shape = buildVisionFan(sim.world, a.body.pos, a.body.heading, fov, range, a.profile.senses.eyeHeight);
+    // (B1) 視野は視線 (体の向き + 頭の向き) を中心にする
+    const shape = buildVisionFan(sim.world, a.body.pos, a.body.gaze, fov, range, a.profile.senses.eyeHeight);
     const pts: number[] = [];
     for (let i = 0; i < shape.points.length; i += 2) pts.push(shape.points[i], 0, shape.points[i + 1]);
     const g = new THREE.BufferGeometry();

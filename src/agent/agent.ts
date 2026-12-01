@@ -8,8 +8,9 @@ import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
 import { OPTION_IDS, type OptionId } from '../mind/options';
-import { depthRays, inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
+import { depthRays, groundView, inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
 import type { SpeciesProfile } from '../species/profiles';
+import { GazeObserver } from '../sim/gaze';
 import { ActionObserver, type EndReason } from '../sim/observer';
 import { RelationObserver } from '../sim/relations';
 import type { World } from '../world/world';
@@ -59,6 +60,8 @@ export class Agent {
   readonly observer: ActionObserver;
   /** (B0) 個体と環境の物理的な関係の観察 (真の世界を使う観察側。判断には影響しない) */
   readonly relations: RelationObserver;
+  /** (B1) 頭部と視線の観察 (判断には影響しない) */
+  readonly gaze: GazeObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -89,6 +92,7 @@ export class Agent {
         : new DriveBrain(profile, learner, world.cfg, this.energy / profile.physiology.maxEnergy, driveOptions(mindModel, ablation));
     this.observer = new ActionObserver(this.brain);
     this.relations = new RelationObserver(this.brain, profile.senses, profile.body.radius);
+    this.gaze = new GazeObserver(this.brain, profile);
   }
 
   get species(): Species {
@@ -106,7 +110,8 @@ export class Agent {
   step(dt: number, time: number, world: World, others: OtherAgentView[], rng: Rng, emit: (e: AgentEvent) => void): void {
     if (!this.alive) return;
     const senses = this.profile.senses;
-    const self = { pos: this.body.pos, heading: this.body.heading };
+    // (B1) 視野は視線 (体の向き + 頭の向き) で判定する。頭が正面なら視線 = 体の向き
+    const self = { pos: this.body.pos, heading: this.body.heading, gaze: this.body.gaze };
     const raw = perceive(self, senses, world, others, rng);
     if (!this.smell) raw.smell = { intensity: 0, bearing: null };
     const percept: Percept = {
@@ -123,10 +128,15 @@ export class Agent {
         contact: this.body.contactAngle !== null,
         bearing: this.body.contactAngle === null ? null : wrapAngle(this.body.contactAngle - this.body.heading),
       },
+      // (B1) 固有感覚 (頭の向き・体の速さ) と、空間の知識が求めたときだけ視線の先の地面の区画
+      head: this.body.headAngle,
+      speed: this.body.speed,
+      // 地面の区画は 0.1 秒ごと (2 ステップに 1 回) に更新する (描画のない負荷を抑えるため。視線の切り替えは 0.4 秒以上の間隔)
+      ground: this.brain instanceof DriveBrain && this.brain.wantsGround && Math.round(time / dt) % 2 === 0 ? groundView(self, senses, world) : undefined,
     };
 
     const cmd = this.brain.decide(percept, {
-      canSee: (p) => inView({ pos: this.body.pos, heading: this.body.heading }, senses, world, p),
+      canSee: (p) => inView(self, senses, world, p),
       isFree: (p) => world.isFree(p, this.body.radius),
       rng,
     });
@@ -136,12 +146,14 @@ export class Agent {
       emit({ type: 'action-end', agentId: this.id, ...r, duration: +r.duration.toFixed(2), moving: +r.moving.toFixed(2) });
     };
     this.observer.afterDecide(percept, false, endEvent);
-    this.relations.onDecide(world, this.body.pos, this.body.heading);
+    this.relations.onDecide(world, this.body.pos, this.body.heading, this.body.gaze);
+    this.gaze.afterDecide(percept);
     const cur = this.brain.current?.id;
     if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
     this.body.step(dt, world);
     this.observer.afterMove(dt, this.body.lastStepDistance);
+    this.gaze.afterMove(dt, this.body);
 
     const before = this.energy;
     const ateIds: string[] = [];

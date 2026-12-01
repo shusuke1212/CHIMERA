@@ -27,6 +27,7 @@ type Snap = {
   events: number;
   fingerprint: string;
   info: string;
+  head: number;
 };
 
 const opt = (name: string) => {
@@ -233,6 +234,7 @@ try {
   );
   const cmpText = await page.locator('#panel').innerText();
   check('旧知能と新知能の比較表が表示される', ['v0.1 (基準)', 'R1', '時間: 見回す', '時間: 休む', '行動の終わり方'].every((k) => cmpText.includes(k)));
+  check('(B1) 比較表に B1 と頭を固定した B1 の列・視線の指標がある', ['B1 頭固定', '視線の切り替え (毎分)', '正面以外で見つけたターゲットへの選択'].every((k) => cmpText.includes(k)));
   await page.screenshot({ path: `${outDir}/${label}-3-v02.png` });
 
   // 8. 実験データの保存 (ビルド情報・実験日時・シード・条件) と読込
@@ -267,6 +269,29 @@ try {
   await page.waitForTimeout(2500);
   const b0Text = await page.locator('#panel').innerText();
   check('(B0) 接触・奥行き・物理的な関係が表示される', ['接触', '奥行き (正面)', '個体と環境の物理的な関係', '推定誤差'].every((k) => b0Text.includes(k)));
+
+  // (B1) 頭部と注意: 頭が実際に動き、視線の評価と観察が表示される。頭を正面に固定すると動かない
+  await page.getByLabel('知能').selectOption('b1');
+  await click(page, '▶ 開始');
+  await click(page, '2×');
+  let maxHead = 0;
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(250);
+    maxHead = Math.max(maxHead, Math.abs((await snap(page)).head));
+  }
+  const b1 = await snap(page);
+  check('(B1) B1 の知能に切り替えて頭が動く', b1.mindModel === 'b1' && b1.time > 0 && maxHead > 0.2, `最大 ${((maxHead * 180) / Math.PI).toFixed(0)}°`);
+  const b1Text = await page.locator('#panel').innerText();
+  check('(B1) 頭の向き・視線の候補の評価・頭部と視線の観察・空間の知識が表示される', ['頭の向き', '注視', '視線の候補の評価', '頭部と視線', '空間の知識 (確かさ)'].every((k) => b1Text.includes(k)));
+  await page.screenshot({ path: `${outDir}/${label}-4-b1.png` });
+  await page.getByLabel('頭を正面に固定 (B1 の比較条件)').check();
+  await click(page, '▶ 開始');
+  let fixedHead = 0;
+  for (let i = 0; i < 8; i++) {
+    await page.waitForTimeout(250);
+    fixedHead = Math.max(fixedHead, Math.abs((await snap(page)).head));
+  }
+  check('(B1) 頭を正面に固定すると頭は動かない', fixedHead === 0 && (await page.locator('#viewport').innerText()).includes('頭を正面に固定'));
 
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');

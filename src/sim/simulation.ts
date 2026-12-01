@@ -139,6 +139,8 @@ export class Simulation {
         if (this.events.length > MAX_EVENTS) this.events.shift();
       });
       this.mix(a.body.pos.x, a.body.pos.z, a.body.heading, a.energy);
+      // (B1) 頭を動かしたときだけ頭の向きも混ぜる (正面のままなら既存の指紋と同じ)
+      if (a.body.headAngle !== 0) this.mix(a.body.headAngle);
     }
     this.time += dt;
     this.stepCount++;
@@ -188,7 +190,7 @@ export class Simulation {
         learnerUpdates: a.brain.learner.updates,
         mindModel: a.mindModel,
         timeShare: share(a.timeByOption),
-        observation: { ...a.observer.summary(), relations: a.relations.summary() },
+        observation: { ...a.observer.summary(), relations: a.relations.summary(), ...(a.gaze.active ? { gaze: a.gaze.summary() } : {}) },
         ...(a.brain instanceof DriveBrain && a.brain.meanDrives() ? { meanDrives: a.brain.meanDrives()! } : {}),
       })),
     };

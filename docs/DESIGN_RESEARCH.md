@@ -8,6 +8,7 @@
 | v0.2 | `drives` | 凍結 (KI-1 あり) | あり |
 | R0 | `r0` | v0.2 と同じ判断処理に、比較条件の切り替えを付けたもの。**既定では v0.2 と完全に同一** (指紋で検査) | なし (CLI・実験用) |
 | R1 | `r1` | R0 + KI-1 の修正だけ (`fixExploreArrival`) | あり |
+| B1 | `b1` | R1 + 頭部と注意・空間の知識 (`docs/DESIGN_BODY.md` §6)。**頭を正面に固定すると R1 と完全に同一** (指紋で検査) | あり |
 
 - 研究用モデルは `DriveBrain` の設定 (`DriveBrainOptions`) で作る。v0.2 は常に既定設定で動く。
 - **修正の効果** = R1 − v0.2、**知能の改善の効果** = R2 以降 − R1。
@@ -20,6 +21,7 @@
 | 目撃の記憶を判断に使わない | `ablation.sightingMemory = false` | `--ablate sighting` |
 | 食べた場所の記憶を判断に使わない | `ablation.siteMemory = false` | `--ablate site` |
 | 継続ボーナスを使わない | `ablation.persistence = false` | `--ablate persistence` |
+| 頭を正面に固定する (B1 のみ) | `ablation.head = false` | `--ablate head` |
 
 - 比較条件は記録の `meta.conditions.ablated` と CSV の `ablated` 列に残る。凍結モデルに付けるとエラーになる。
 - 比較条件で乱数の消費順が変わり、同じシードでも途中から別の経過になる。比較は多数のシードの組で行い、差の平均と標準誤差で判断する

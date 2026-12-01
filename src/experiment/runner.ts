@@ -269,6 +269,29 @@ function observationCells(o: AgentTrialMetrics['observation']): string[] {
   ];
 }
 
+const FIXATION_COLUMNS = ['fix_lt0_5', 'fix_0_5_1', 'fix_1_2', 'fix_2_4', 'fix_ge4'];
+
+function gazeCells(g: NonNullable<AgentTrialMetrics['observation']>['gaze']): string[] {
+  if (!g) return Array(13 + FIXATION_COLUMNS.length).fill('');
+  const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
+  return [
+    g.switchesPerMin.toFixed(3),
+    n(g.fixationMedian),
+    ...g.fixationBins.map(String),
+    g.headTurnedShare.toFixed(4),
+    g.meanHeadDeg.toFixed(2),
+    g.bodyScansPerMin.toFixed(3),
+    String(g.cellsSeen),
+    g.cellsPerMeter.toFixed(3),
+    n(g.firstSight),
+    g.sightingsPerMin.toFixed(3),
+    String(g.approachChoices),
+    n(g.offFrontShare),
+    String(g.lostByLookingAway),
+    String(g.lostOther),
+  ];
+}
+
 function relationCells(r: NonNullable<AgentTrialMetrics['observation']>['relations']): string[] {
   if (!r) return Array(7 + APPROACH_OUTCOMES.length).fill('');
   const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
@@ -299,6 +322,10 @@ export function toCSV(result: ExperimentResult): string {
     // v0.2.0-dev.5 で末尾に追加 (B0 物理的な関係。接近の失敗の分類は観察上の推定)
     'contacts', 'visible_blocked_s', 'sight_to_reach_s', 'est_err_near', 'est_err_mid', 'est_err_far',
     ...APPROACH_OUTCOMES.map((o) => `approach_${o}`), 'detour_ratio',
+    // v0.2.0-dev.7 で末尾に追加 (B1 頭部と視線。B1 の知能のみ値が入る)
+    'gaze_switches_per_min', 'fixation_median_s', ...FIXATION_COLUMNS, 'head_turned_share', 'mean_head_deg',
+    'body_scans_per_min', 'cells_seen', 'cells_per_m', 'first_sight_s', 'sightings_per_min',
+    'approach_choices', 'off_front_share', 'lost_looking_away', 'lost_other',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -313,6 +340,7 @@ export function toCSV(result: ExperimentResult): string {
         (result.meta?.conditions.ablated ?? []).join('|'),
         ...observationCells(a.observation),
         ...relationCells(a.observation?.relations),
+        ...gazeCells(a.observation?.gaze),
       ].join(','),
     ),
   );

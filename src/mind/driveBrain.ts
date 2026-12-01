@@ -6,7 +6,9 @@ import type { SpeciesProfile } from '../species/profiles';
 import type { BrainContext } from './brain';
 import { Drives, type DriveLevels } from './drives';
 import type { QLearner } from './learner';
+import { Attention } from './attention';
 import { Memory } from './memory';
+import { SpatialKnowledge } from './spatialKnowledge';
 import type { Mind } from './mind';
 import { OPTION_IDS, type OptionId } from './options';
 import type { Percept } from './perception';
@@ -98,6 +100,10 @@ export interface DriveBrainOptions {
   siteMemory: boolean;
   /** 比較条件: 継続ボーナスを使う */
   persistence: boolean;
+  /** (B1) 空間の知識 (区画・物体ごとの最後に見た時刻と確かさ) を持つ。記録するだけで、行動選択には使わない */
+  spatialKnowledge: boolean;
+  /** (B1) 注意で見る方向を選び、頭を回す。false なら頭は正面のまま (比較条件「頭を正面に固定」) */
+  headAttention: boolean;
 }
 
 export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
@@ -106,6 +112,8 @@ export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
   sightingMemory: true,
   siteMemory: true,
   persistence: true,
+  spatialKnowledge: false,
+  headAttention: false,
 });
 
 /** 探索の到着とみなす距離 (R1)。行動の実行で停止を命じる距離と同じにする */
@@ -149,6 +157,10 @@ export class DriveBrain implements Mind {
   private lastCell = -1;
   private lastGait: 'walk' | 'run' | null = null;
   private nextReevaluate = 0;
+  /** (B1) 空間の知識。B1 のときだけ持つ */
+  readonly knowledge: SpatialKnowledge | null = null;
+  /** (B1) 注意 (どこを見るか)。頭を正面に固定したときは null */
+  readonly attention: Attention | null = null;
 
   constructor(
     readonly profile: SpeciesProfile,
@@ -159,6 +171,21 @@ export class DriveBrain implements Mind {
   ) {
     this.memory = new Memory(world.width, world.depth, profile.mind.workingMemorySeconds);
     this.drives = new Drives(profile.drives, energy01);
+    if (options.spatialKnowledge) {
+      const s = profile.senses;
+      this.knowledge = new SpatialKnowledge(world.width, world.depth, s.visionRange, s.noise);
+      if (options.headAttention) {
+        this.attention = new Attention(
+          { fov: (s.fovDeg * Math.PI) / 180, range: s.visionRange, headRange: profile.body.headRange },
+          this.knowledge,
+        );
+      }
+    }
+  }
+
+  /** (B1) 知覚に視線の先の地面の区画を入れてほしいか */
+  get wantsGround(): boolean {
+    return this.knowledge !== null;
   }
 
   /** 実行中の行動に付く継続ボーナス */
@@ -211,7 +238,32 @@ export class DriveBrain implements Mind {
     }
     const motor = this.act(this.current!, p);
     this.lastGait = motor.kind === 'goto' ? motor.gait : null;
+    // (B1) 空間の知識と注意。乱数を使わず、行動選択には影響しない (頭の向きを通じて次の知覚を変える)
+    this.knowledge?.observe(p, (id) => this.memory.working.has(id));
+    if (this.attention) return { ...motor, look: this.attention.update(this.attentionInput(p)) };
     return motor;
+  }
+
+  /** (B1) 注意への入力: 内部状態・固有感覚・記憶 (目撃した位置・食べた場所の価値) */
+  attentionInput(p: Percept) {
+    const cues: { pos: Vec2; weight: number }[] = [];
+    if (this.options.sightingMemory) {
+      for (const e of this.memory.working.values()) if (e.kind === 'food') cues.push({ pos: e.pos, weight: 1 });
+    }
+    if (this.options.siteMemory) {
+      const fv = this.memory.foodValue;
+      for (let i = 0; i < fv.length; i++) if (fv[i] >= 0.05) cues.push({ pos: this.memory.cellCenter(i), weight: Math.min(1, fv[i]) });
+    }
+    return {
+      time: p.time,
+      pos: p.pos,
+      heading: p.heading,
+      head: p.head ?? 0,
+      curiosity: this.drives.curiosity,
+      hunger: this.drives.hunger,
+      speed01: Math.min(1, (p.speed ?? 0) / this.profile.body.runSpeed),
+      foodCues: cues,
+    };
   }
 
   // ---------- 内部状態 ----------

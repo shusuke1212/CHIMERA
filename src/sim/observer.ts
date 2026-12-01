@@ -5,6 +5,7 @@ import { DRIVE_SELECTION, DRIVE_TIMEOUT, DriveBrain, type DriveEvaluation } from
 import type { Mind } from '../mind/mind';
 import { OPTION_IDS, OPTION_TIMEOUT, type OptionId } from '../mind/options';
 import type { Percept } from '../mind/perception';
+import type { GazeSummary } from './gaze';
 import type { RelationSummary } from './relations';
 
 
@@ -72,6 +73,8 @@ export interface ObservationSummary {
   persistenceHolds: number;
   /** (B0) 個体と環境の物理的な関係 (真の世界を使う観察側の記録) */
   relations?: RelationSummary;
+  /** (B1) 頭部と視線 (B1 の知能のみ) */
+  gaze?: GazeSummary;
 }
 
 const FOOD_ACTIONS: OptionId[] = ['eat_visible', 'recall_food', 'forage_site', 'follow_scent'];

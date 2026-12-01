@@ -61,6 +61,27 @@ export interface Percept {
   depth?: DepthRay[];
   /** (B0) 接触。v0.1・v0.2・R1 の知能は使わない */
   touch?: TouchSense;
+  /** (B1) 頭の向き (体の向きに対する相対角、rad。固有感覚)。頭が正面なら 0 */
+  head?: number;
+  /** (B1) 体の速さ (m/s。固有感覚) */
+  speed?: number;
+  /** (B1) 視線の先の地面の区画。B1 の知能 (空間の知識) が求めたときだけ入る */
+  ground?: GroundView;
+}
+
+/**
+ * (B1) 視線の先の地面の区画。視野 (視線の向き・視野角・視認距離) に入る区画ごとに、
+ * 区画の中心が見えたか (目の高さからの視線が遮られないか) と距離を返す。
+ * 「何があるか」ではなく「その場所を見たか」だけを表す。
+ */
+export interface GroundView {
+  cellSize: number;
+  /** 区画の番号 (行 × 列数 + 列。原点は施設の左下 −width/2, −depth/2) */
+  cells: number[];
+  /** 区画の中心までの距離 (m) */
+  distances: number[];
+  /** 中心が見えたか。false は視野の方向だが手前の面に遮られた区画 */
+  visible: boolean[];
 }
 
 export interface OtherAgentView {
@@ -71,7 +92,10 @@ export interface OtherAgentView {
 
 export interface SelfView {
   pos: Vec2;
+  /** 体の向き */
   heading: number;
+  /** (B1) 視線の向き (世界座標)。省略すると体の向き */
+  gaze?: number;
 }
 
 /** 位置 p が今の視野 (距離・視野角・遮蔽) に入っているか。 */
@@ -79,19 +103,23 @@ export function inView(self: SelfView, senses: SenseParams, world: World, p: Vec
   const d = dist(self.pos, p);
   if (d > senses.visionRange) return false;
   if (d > 1e-6) {
-    const rel = wrapAngle(angleTo(self.pos, p) - self.heading);
+    const rel = wrapAngle(angleTo(self.pos, p) - (self.gaze ?? self.heading));
     if (Math.abs(rel) > ((senses.fovDeg / 2) * Math.PI) / 180) return false;
   }
   // (B0) 目の高さから地面上の点への視線が障害物を越えるか
   return world.visibleFrom(self.pos, senses.eyeHeight, p);
 }
 
-/** (B0) 視野の中の何方向かの奥行き (乱数を使わない。距離は正確な値で、ノイズは未導入) */
+/**
+ * (B0) 視野の中の何方向かの奥行き (乱数を使わない。距離は正確な値で、ノイズは未導入)。
+ * (B1) 方向は視線を中心に取る。bearing は体の向きに対する相対角。
+ */
 export function depthRays(self: SelfView, senses: SenseParams, world: World, rays = 7): DepthRay[] {
   const fov = (senses.fovDeg * Math.PI) / 180;
+  const head = self.gaze === undefined ? 0 : wrapAngle(self.gaze - self.heading);
   const out: DepthRay[] = [];
   for (let i = 0; i < rays; i++) {
-    const bearing = -fov / 2 + (fov * i) / (rays - 1);
+    const bearing = head - fov / 2 + (fov * i) / (rays - 1);
     const s = world.firstSurface(self.pos, self.heading + bearing, senses.visionRange);
     const hit = s.distance < senses.visionRange - 1e-6;
     out.push({
@@ -99,6 +127,39 @@ export function depthRays(self: SelfView, senses: SenseParams, world: World, ray
       distance: s.distance,
       seeOver: hit ? (s.height !== null && s.height < senses.eyeHeight) : null,
     });
+  }
+  return out;
+}
+
+/** (B1) 視線の先の地面の区画 (乱数を使わない)。cellSize は空間の知識の区画の大きさ */
+export function groundView(self: SelfView, senses: SenseParams, world: World, cellSize = 1): GroundView {
+  const out: GroundView = { cellSize, cells: [], distances: [], visible: [] };
+  const R = senses.visionRange;
+  const cosHalf = Math.cos(((senses.fovDeg / 2) * Math.PI) / 180);
+  const gaze = self.gaze ?? self.heading;
+  const gx = Math.cos(gaze);
+  const gz = Math.sin(gaze);
+  const ox = -world.cfg.width / 2;
+  const oz = -world.cfg.depth / 2;
+  const cols = Math.ceil(world.cfg.width / cellSize);
+  const rows = Math.ceil(world.cfg.depth / cellSize);
+  const c0 = Math.max(0, Math.floor((self.pos.x - R - ox) / cellSize));
+  const c1 = Math.min(cols - 1, Math.floor((self.pos.x + R - ox) / cellSize));
+  const r0 = Math.max(0, Math.floor((self.pos.z - R - oz) / cellSize));
+  const r1 = Math.min(rows - 1, Math.floor((self.pos.z + R - oz) / cellSize));
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const p = v(ox + (c + 0.5) * cellSize, oz + (r + 0.5) * cellSize);
+      const dx = p.x - self.pos.x;
+      const dz = p.z - self.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > R) continue;
+      // 視野角の内側か (視線方向との内積で判定)
+      if (d > cellSize * 0.5 && (dx * gx + dz * gz) / d < cosHalf) continue;
+      out.cells.push(r * cols + c);
+      out.distances.push(d);
+      out.visible.push(world.visibleFrom(self.pos, senses.eyeHeight, p));
+    }
   }
   return out;
 }
