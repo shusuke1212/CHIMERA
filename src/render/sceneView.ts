@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Agent } from '../agent/agent';
 import type { Simulation } from '../sim/simulation';
 import { createAgentMesh, type AgentMesh } from './agentMesh';
+import { buildVisionFan } from './visionFan';
 
 /** 表示レイヤー。真の世界情報と動物の認識を別々に ON/OFF できる。 */
 export interface Layers {
@@ -32,6 +33,8 @@ export class SceneView {
   private foodMeshes: THREE.Mesh[] = [];
   private agentMeshes = new Map<string, AgentMesh>();
   private visionCone: THREE.Mesh;
+  private visionKey = '';
+  private visionWorld: unknown = null;
   private targetMarker: THREE.Mesh;
   private selectionRing: THREE.Mesh;
   private gaitPhase = new Map<string, number>();
@@ -216,8 +219,14 @@ export class SceneView {
 
     if (subject && layers.vision && subject.alive) {
       const s = subject.profile.senses;
-      this.visionCone.geometry.dispose();
-      this.visionCone.geometry = this.visionFan(sim, subject, (s.fovDeg * Math.PI) / 180, s.visionRange);
+      // 位置・向き・施設が前の描画と同じなら作り直さない (一時停止中やスマートフォンでの負荷を抑える)
+      const key = `${subject.id}|${subject.body.pos.x}|${subject.body.pos.z}|${subject.body.heading}|${s.fovDeg}|${s.visionRange}|${s.eyeHeight}`;
+      if (key !== this.visionKey || sim.world !== this.visionWorld) {
+        this.visionCone.geometry.dispose();
+        this.visionCone.geometry = this.visionFan(sim, subject, (s.fovDeg * Math.PI) / 180, s.visionRange);
+        this.visionKey = key;
+        this.visionWorld = sim.world;
+      }
       this.visionCone.position.set(0, 0.03, 0);
       this.visionCone.visible = true;
     } else {
@@ -296,22 +305,14 @@ export class SceneView {
     hideFrom(this.rememberedMarkers, n);
   }
 
-  /** 遮蔽を反映した視野の扇形 (ワールド座標)。実際の知覚と同じ判定で切り取る。 */
+  /** 遮蔽を反映した視野の扇形 (ワールド座標)。実際の知覚と同じ判定で、見える区間だけを塗る (死角は塗らない)。 */
   private visionFan(sim: Simulation, a: Agent, fov: number, range: number): THREE.BufferGeometry {
-    const n = 64;
-    const o = a.body.pos;
-    const pts = [o.x, 0, o.z];
-    for (let i = 0; i <= n; i++) {
-      const ang = a.body.heading - fov / 2 + (fov * i) / n;
-      // (B0) 目の高さから見通せる範囲 (低い障害物の向こうも含む)
-      const d = sim.world.visionRayDistance(o, ang, range, a.profile.senses.eyeHeight);
-      pts.push(o.x + Math.cos(ang) * d, 0, o.z + Math.sin(ang) * d);
-    }
-    const idx: number[] = [];
-    for (let i = 1; i <= n; i++) idx.push(0, i, i + 1);
+    const shape = buildVisionFan(sim.world, a.body.pos, a.body.heading, fov, range, a.profile.senses.eyeHeight);
+    const pts: number[] = [];
+    for (let i = 0; i < shape.points.length; i += 2) pts.push(shape.points[i], 0, shape.points[i + 1]);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    g.setIndex(idx);
+    g.setIndex(shape.triangles);
     return g;
   }
 
