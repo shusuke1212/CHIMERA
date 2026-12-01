@@ -127,19 +127,52 @@ export class World {
     return { distance: best * maxDist, height: best < 1 ? height : null };
   }
 
-  /** (B0) 描画用: 目の高さから見通せる距離 (視野の扇形を遮蔽に合わせて切る) */
-  visionRayDistance(origin: Vec2, angle: number, maxDist: number, eyeHeight: number): number {
-    const at = (d: number) => v(origin.x + Math.cos(angle) * d, origin.z + Math.sin(angle) * d);
-    const ok = (d: number) => this.inBounds(at(d)) && this.visibleFrom(origin, eyeHeight, at(d));
-    if (ok(maxDist)) return maxDist;
-    let lo = 0;
-    let hi = maxDist;
-    for (let i = 0; i < 12; i++) {
-      const mid = (lo + hi) / 2;
-      if (ok(mid)) lo = mid;
-      else hi = mid;
+  /**
+   * (B0) 描画用: origin から angle 方向の光線上で、目の高さ eyeHeight から見える区間 [始まり, 終わり] の一覧 (m)。
+   * 低い障害物の真後ろには死角があり、その先でまた見えるので、見える範囲は途切れることがある。
+   * 見え方が切り替わりうる距離 (障害物の出入り口・死角の終わり・外壁) を計算で求め、
+   * その間の区間ごとに知覚と同じ判定 (inBounds と visibleFrom) で見えるかを調べる。
+   * したがって区間の境目を除き、知覚の判定と一致する。
+   */
+  visibleIntervals(origin: Vec2, angle: number, maxDist: number, eyeHeight: number): [number, number][] {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const at = (d: number) => v(origin.x + cos * d, origin.z + sin * d);
+    const end = at(maxDist);
+    const cuts = [0, maxDist];
+    const dt = TARGET_HEIGHT - eyeHeight;
+    for (const o of this.cfg.obstacles) {
+      const iv = segmentAABBInterval(origin, end, o);
+      if (!iv) continue;
+      for (const t of iv) {
+        const s = t * maxDist;
+        cuts.push(s);
+        // 視線の高さ eye + dt × s / L が障害物の高さに等しくなる距離 L (死角の始まり・終わり)
+        const dh = o.height - eyeHeight;
+        if (Math.abs(dh) > 1e-12) cuts.push((dt * s) / dh);
+      }
     }
-    return lo;
+    // 外壁 (施設の外は描かない)
+    for (const [o0, d, lo, hi] of [
+      [origin.x, cos, -this.halfW, this.halfW],
+      [origin.z, sin, -this.halfD, this.halfD],
+    ] as const) {
+      if (Math.abs(d) < 1e-12) continue;
+      cuts.push((lo - o0) / d, (hi - o0) / d);
+    }
+    const ds = cuts.filter((c) => c >= 0 && c <= maxDist).sort((a, b) => a - b);
+    const out: [number, number][] = [];
+    for (let i = 0; i + 1 < ds.length; i++) {
+      const a = ds[i];
+      const b = ds[i + 1];
+      if (b - a < 1e-9) continue;
+      const m = at((a + b) / 2);
+      if (!(this.inBounds(m) && this.visibleFrom(origin, eyeHeight, m))) continue;
+      const last = out[out.length - 1];
+      if (last && a - last[1] < 1e-9) last[1] = b;
+      else out.push([a, b]);
+    }
+    return out;
   }
 
   /** origin から angle 方向に、障害物か壁に当たるまでの距離 (最大 maxDist)。描画用の補助。 */
