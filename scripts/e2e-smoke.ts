@@ -235,6 +235,7 @@ try {
   const cmpText = await page.locator('#panel').innerText();
   check('旧知能と新知能の比較表が表示される', ['v0.1 (基準)', 'R1', '時間: 見回す', '時間: 休む', '行動の終わり方'].every((k) => cmpText.includes(k)));
   check('(B1) 比較表に B1 と頭を固定した B1 の列・視線の指標がある', ['B1 頭固定', '視線の切り替え (毎分)', '正面以外で見つけたターゲットへの選択'].every((k) => cmpText.includes(k)));
+  check('(C1) 比較表に C1 の列と目的の指標がある', ['C1', '接近の対象の往復', '(C1) 目的: 達成 / 変更 / 放棄 / 反射'].every((k) => cmpText.includes(k)));
   await page.screenshot({ path: `${outDir}/${label}-3-v02.png` });
 
   // 8. 実験データの保存 (ビルド情報・実験日時・シード・条件) と読込
@@ -284,7 +285,7 @@ try {
   const b1Text = await page.locator('#panel').innerText();
   check('(B1) 頭の向き・視線の候補の評価・頭部と視線の観察・空間の知識が表示される', ['頭の向き', '注視', '視線の候補の評価', '頭部と視線', '空間の知識 (確かさ)'].every((k) => b1Text.includes(k)));
   await page.screenshot({ path: `${outDir}/${label}-4-b1.png` });
-  await page.getByLabel('頭を正面に固定 (B1 の比較条件)').check();
+  await page.getByLabel('頭を正面に固定 (B1・C1 の比較条件)').check();
   await click(page, '▶ 開始');
   let fixedHead = 0;
   for (let i = 0; i < 8; i++) {
@@ -292,6 +293,19 @@ try {
     fixedHead = Math.max(fixedHead, Math.abs((await snap(page)).head));
   }
   check('(B1) 頭を正面に固定すると頭は動かない', fixedHead === 0 && (await page.locator('#viewport').innerText()).includes('頭を正面に固定'));
+
+  // (C1) 目的と運動を分けて表示する。「目的の保持なし」を選べる
+  await page.getByLabel('頭を正面に固定 (B1・C1 の比較条件)').uncheck();
+  await page.getByLabel('知能').selectOption('c1');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(4000);
+  const c1 = await snap(page);
+  const c1Text = await page.locator('#panel').innerText();
+  check('(C1) C1 の知能に切り替えて動き、目的・運動・信念・目的と接近の観察が表示される', c1.mindModel === 'c1' && c1.time > 0 && ['目的', '運動 (今の行動)', '目的と接近', '接近の対象の切替'].every((k) => c1Text.includes(k)));
+  await page.getByLabel('目的の保持なし (C1 の比較条件。B1 と同じ)').check();
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(500);
+  check('(C1) 「目的の保持なし」を選べる', (await page.locator('#viewport').innerText()).includes('目的の保持なし'));
 
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');

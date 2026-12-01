@@ -6,6 +6,7 @@ import type { Mind } from '../mind/mind';
 import { OPTION_IDS, OPTION_TIMEOUT, type OptionId } from '../mind/options';
 import type { Percept } from '../mind/perception';
 import type { GazeSummary } from './gaze';
+import type { GoalSummary } from './goals';
 import type { RelationSummary } from './relations';
 
 
@@ -75,6 +76,8 @@ export interface ObservationSummary {
   relations?: RelationSummary;
   /** (B1) 頭部と視線 (B1 の知能のみ) */
   gaze?: GazeSummary;
+  /** (C1) 接近の連続性 (v0.2 系の知能) と目的の記録 (C1 のみ) */
+  goals?: GoalSummary;
 }
 
 const FOOD_ACTIONS: OptionId[] = ['eat_visible', 'recall_food', 'forage_site', 'follow_scent'];
@@ -192,10 +195,12 @@ export class ActionObserver {
       const d = b.lastDecision;
       const usable = d.candidates.filter((c) => c.available);
       const best = usable.reduce((x, y) => (y.score > x.score ? y : x));
-      if (best.id === d.chosen) this.argmax++;
+      // (C1) 「対象に近づく」候補は対象ごとにあるので、対象も合わせて比べる (それ以外の知能では objectId は無い)
+      const isChosen = (c: { id: OptionId; objectId?: string }) => c.id === d.chosen && c.objectId === d.objectId;
+      if (isChosen(best)) this.argmax++;
       if (d.reason !== 'forced') {
         this.probDecisions++;
-        this.chosenProbSum += d.candidates.find((c) => c.id === d.chosen)!.prob;
+        this.chosenProbSum += (d.candidates.find(isChosen) ?? d.candidates.find((c) => c.id === d.chosen))!.prob;
         this.memProbSum += d.candidates.filter((c) => c.id === 'recall_food' || c.id === 'forage_site').reduce((s, c) => s + c.prob, 0);
       }
     } else if (b instanceof Brain && b.lastDecision) {

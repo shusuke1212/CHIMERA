@@ -59,7 +59,9 @@ describe('build info and experiment metadata', () => {
     // v0.2.0-dev.5 で末尾に追加 (B0)
     expect(cols.indexOf('detour_ratio')).toBe(cols.indexOf('gaze_switches_per_min') - 1);
     // v0.2.0-dev.7 で末尾に追加 (B1 頭部と視線)
-    expect(cols.at(-1)).toBe('lost_other');
+    expect(cols.indexOf('lost_other')).toBe(cols.indexOf('approach_target_switches') - 1);
+    // v0.2.0-dev.8 で末尾に追加 (C1 目的と接近)
+    expect(cols.at(-1)).toBe('approach_goal_unseen_share');
     expect(row.split(',').length).toBe(cols.length);
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });

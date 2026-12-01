@@ -4,6 +4,7 @@ import type { Species, Vec2 } from '../core/types';
 import { Body } from '../body/body';
 import { Brain, type MindMode } from '../mind/brain';
 import { DriveBrain } from '../mind/driveBrain';
+import { GoalBrain } from '../mind/goalBrain';
 import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/mind';
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
@@ -11,6 +12,7 @@ import { OPTION_IDS, type OptionId } from '../mind/options';
 import { depthRays, groundView, inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
 import type { SpeciesProfile } from '../species/profiles';
 import { GazeObserver } from '../sim/gaze';
+import { GoalObserver } from '../sim/goals';
 import { ActionObserver, type EndReason } from '../sim/observer';
 import { RelationObserver } from '../sim/relations';
 import type { World } from '../world/world';
@@ -62,6 +64,8 @@ export class Agent {
   readonly relations: RelationObserver;
   /** (B1) 頭部と視線の観察 (判断には影響しない) */
   readonly gaze: GazeObserver;
+  /** (C1) 目的と接近の観察 (判断には影響しない) */
+  readonly goals: GoalObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -86,13 +90,17 @@ export class Agent {
   ) {
     this.body = new Body(profile.body, pos, heading);
     this.energy = profile.physiology.startEnergy;
-    this.brain =
-      mindModel === 'v0.1'
-        ? new Brain(profile, mode, learner, world.cfg)
-        : new DriveBrain(profile, learner, world.cfg, this.energy / profile.physiology.maxEnergy, driveOptions(mindModel, ablation));
+    const opts = mindModel === 'v0.1' ? null : driveOptions(mindModel, ablation);
+    const e01 = this.energy / profile.physiology.maxEnergy;
+    this.brain = !opts
+      ? new Brain(profile, mode, learner, world.cfg)
+      : opts.goalRetention
+        ? new GoalBrain(profile, learner, world.cfg, e01, opts) // (C1) 目的を運動とは別に保持する
+        : new DriveBrain(profile, learner, world.cfg, e01, opts);
     this.observer = new ActionObserver(this.brain);
     this.relations = new RelationObserver(this.brain, profile.senses, profile.body.radius);
     this.gaze = new GazeObserver(this.brain, profile);
+    this.goals = new GoalObserver(this.brain);
   }
 
   get species(): Species {
@@ -148,6 +156,7 @@ export class Agent {
     this.observer.afterDecide(percept, false, endEvent);
     this.relations.onDecide(world, this.body.pos, this.body.heading, this.body.gaze);
     this.gaze.afterDecide(percept);
+    this.goals.afterDecide(percept);
     const cur = this.brain.current?.id;
     if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
@@ -167,6 +176,7 @@ export class Agent {
       this.brain.onAte(f.pos, `food:${f.id}`, time);
       this.observer.onAte(time);
       ateIds.push(`food:${f.id}`);
+      this.goals.onAte(`food:${f.id}`);
       this.seenTargets.delete(`food:${f.id}`);
       emit({ type: 'ate', agentId: this.id, foodId: f.id, energy: gained, pos: { ...f.pos } });
     }
