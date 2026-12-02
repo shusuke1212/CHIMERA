@@ -111,13 +111,15 @@ if (mode === 'compare') {
 if (mode === 'detail') {
   console.log(`### ${scenarioId} afr の行動ごとの確認 (${N} 試行)`);
   console.log(
-    '| 条件 | 移動中に進む先が「判断できない・通れない」と認識していたステップ | 負担を伴う移動を選んだ回数 (主な理由: 好奇心 / 食べる / 空腹のための情報) | 1 つの項が正の見込みの 90% 以上を占めた選択 | 30 秒ごとの移動の割合 | 30 秒ごとの好奇心 / エネルギーの不足 | 30 秒ごとの止まる・休むの理由 (理由なし/見込みなし/評価で負け) |',
+    '| 条件 | 移動中に 0.5m 先が「判断できない・通れない」と認識していたステップ (端に近づく途中を含む) | 実際に入った区画が直前の信念で「判断できない・通れない」だった割合 | 負担を伴う移動を選んだ回数 (主な理由: 好奇心 / 食べる / 空腹のための情報) | 1 つの項が正の見込みの 90% 以上を占めた選択 | 30 秒ごとの移動の割合 | 30 秒ごとの好奇心 / エネルギーの不足 | 30 秒ごとの止まる・休むの理由 (理由なし/見込みなし/評価で負け) |',
   );
-  console.log('| --- | --- | --- | --- | --- | --- | --- |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const species of ['monkey', 'cat'] as const)
     for (const ph of ['P0', 'P1']) {
       let moving = 0;
       let contra = 0;
+      let crossings = 0;
+      let entered = 0;
       const burden: Record<string, number> = { info: 0, eat: 0, inst: 0 };
       let sel = 0;
       let dominated = 0;
@@ -128,8 +130,18 @@ if (mode === 'detail') {
         const cap = bodyCapabilities(b.profile, 'walk');
         let last: unknown = null;
         while (!sim.done) {
+          const prev = b.lastPercept;
           sim.step();
           const p = b.lastPercept!;
+          // 実際に入った区画が、直前の時点の信念で「判断できない・通れない」だったか
+          if (prev) {
+            const ci = b.space.cellOf(p.pos);
+            if (ci >= 0 && ci !== b.space.cellOf(prev.pos)) {
+              crossings++;
+              const pa = assessCell(b.space, ci, prev.time, cap).passability;
+              if (pa === 'unknown' || pa === 'blocked') entered++;
+            }
+          }
           const a = b.afAction;
           const bin = bins[Math.min(5, Math.floor(p.time / 30))];
           bin.t += p.dt;
@@ -161,7 +173,7 @@ if (mode === 'detail') {
         }
       }
       console.log(
-        `| ${species} ${ph} | ${f((100 * contra) / Math.max(1, moving), 1)}% (${contra}/${moving}) | ${burden.info} / ${burden.eat} / ${burden.inst} | ${f((100 * dominated) / Math.max(1, sel), 0)}% | ${bins.map((x) => (x.t ? f((100 * x.move) / x.t, 0) : '—')).join(' ')} | ${bins.map((x) => (x.t ? `${f(x.c / x.t, 2)}/${f(x.e / x.t, 2)}` : '—')).join(' ')} | ${bins.map((x) => x.stop.join('/')).join(' ')} |`,
+        `| ${species} ${ph} | ${f((100 * contra) / Math.max(1, moving), 1)}% (${contra}/${moving}) | ${f((100 * entered) / Math.max(1, crossings), 1)}% (${entered}/${crossings}) | ${burden.info} / ${burden.eat} / ${burden.inst} | ${f((100 * dominated) / Math.max(1, sel), 0)}% | ${bins.map((x) => (x.t ? f((100 * x.move) / x.t, 0) : '—')).join(' ')} | ${bins.map((x) => (x.t ? `${f(x.c / x.t, 2)}/${f(x.e / x.t, 2)}` : '—')).join(' ')} | ${bins.map((x) => x.stop.join('/')).join(' ')} |`,
       );
     }
 }
