@@ -325,6 +325,7 @@ const AFR_COLUMNS = [
   'afr_vol_structure', 'afr_vol_food', 'afr_food_find', 'afr_food_gain', 'afr_mean_t_move', 'afr_mean_t_rest',
   // (v0.2.0-dev.16) 情報の予測と発見の見込みの方式、発見の経験 (識別できる条件で見た区画・確認できなかった区画・届いた数・届く見込み)
   'afr_info_model', 'afr_find_model', 'afr_searched', 'afr_unconfirmed', 'afr_reached', 'afr_reach_rate',
+  'afr_body_sense', 'afr_held', 'afr_held_seen',
 ];
 
 function afrCells(s: AfrSummary | undefined): string[] {
@@ -340,6 +341,7 @@ function afrCells(s: AfrSummary | undefined): string[] {
     s.volatility.structure.toExponential(3), s.volatility.food.toExponential(3), s.foodFind.toExponential(3), n(s.foodGain, 3),
     n(s.meanT.move, 2), n(s.meanT.rest, 2),
     s.infoModel, s.findModel, String(s.searched), String(s.unconfirmed), String(s.reached), n(s.reachRate, 3),
+    s.bodySense, String(s.held), String(s.heldSeen),
   ];
 }
 

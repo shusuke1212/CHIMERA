@@ -871,6 +871,24 @@ export class LabApp {
     add('1 個のエネルギーの見込み', `${f(s.foodGain)} (食べた ${s.ate})`);
     const cb = act ? b.lastDetail.get(act.key)?.basis : null;
     if (cb) add('選んだ行動の情報の予測の根拠', `見通せる区画を通して足元が見える ${cb.clear} / 中身の分からない区画の手前 ${cb.frontier} / 記憶している面の高さによる死角で数えない ${cb.shadow}`);
+    {
+      // (dev.17) 身体の感覚 (動物の認識): 命令した速さと実際の速さの差から、体が進めないと感じた所 (今の状況の知覚)
+      const p = b.lastPercept;
+      const held = AFR.bodySense === 'v1' ? null : b.held;
+      add(
+        '体の感覚 (命令した速さ → 実際の速さ)',
+        `${p && act && (act.kind === 'move' || act.kind === 'back') ? `${f(Math.abs(act.speed))} → ${f(Math.abs(p.speed ?? 0))} m/s` : '移動の命令なし'}${
+          held === null
+            ? ' (dev.16 の方式: 止まったことは一定時間後に行動を終えることにだけ使う)'
+            : held.length
+              ? `、進めないと感じている所 ${held.length} (${held.map((h) => `${h.via === 'vision' ? '見えている面' : '体の縁の先'} ${f(t0(h.time), 1)}秒前`).join('、')})。その向きの移動は成り立たないと予測`
+              : '、進めないと感じている所なし'
+        } / この試行で ${s.held} 回 (うち面の位置が見えていた ${s.heldSeen} 回)`,
+      );
+      function t0(x: number) {
+        return (p?.time ?? x) - x;
+      }
+    }
     add('新しく分かった区画', `${s.determined}`);
     const t = b.lastPercept?.time ?? 0;
     const foods = [...b.foods.values()].map((x) => {

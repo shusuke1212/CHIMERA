@@ -86,6 +86,15 @@ export const AFR = {
   groundSightHeight: 0.2,
   /** 見つけた食べ物に届く見込みの事前の値 (1 回分の経験: 届いた数 / 見つけた数。何も知らない半々) */
   reachPrior: { reached: 1, found: 2 },
+  /**
+   * (dev.17) 身体の感覚の扱い (§15)。
+   * 'held' = 命令した速さと実際の速さの差 (固有感覚) から「体がこの向きへ進めない」ことを知覚し、
+   * その知覚を今の状況の認識と、この場所からの移動の予測 (確かに進める距離) に使う (既定)。
+   * 'v1' = dev.16 の方式 (止まったことは、一定時間後に今の行動を終えることにだけ使う)。修正前の再現・比較用
+   */
+  bodySense: 'held' as 'held' | 'v1',
+  /** 進めないと感じた所の知覚を保つ範囲: 体の外側でこの距離 (m) より離れたら、今の状況の知覚ではなくなる (traversal の nearMargin と同じ) */
+  heldRange: 0.4,
 };
 
 export type AfrTerm = 'cost' | 'rest' | 'info' | 'eat' | 'inst';
@@ -202,6 +211,19 @@ export interface AfrSummary {
   unconfirmed: number;
   reached: number;
   reachRate: number;
+  /** (dev.17) 身体の感覚の方式と、進めないと感じた回数 (うち視覚で面の位置が分かった回数) */
+  bodySense: string;
+  held: number;
+  heldSeen: number;
+}
+
+/** (dev.17) 体が進めないと感じた所 (今の状況の知覚。§15)。via: 自分が見ている面の点で説明できた / 体の感覚だけ (進む向きの体の縁) */
+export interface HeldPercept {
+  pos: Vec2;
+  time: number;
+  via: 'vision' | 'body';
+  /** 感じた向き (世界座標の角度) */
+  motion: number;
 }
 
 const KINDS: AfKind[] = ['move', 'back', 'turn', 'stand', 'rest'];
@@ -249,6 +271,12 @@ export class AfrBrain extends AfBrain {
   /** 見つけた食べ物のうち、食べられた (届いた) 数 */
   private reachedCount = 0;
   private readonly foundIds = new Set<string>();
+  /** (dev.17) 体が進めないと感じた所 (今の状況の知覚。体から離れると消える) と、直前の身体命令・速さ (固有感覚) */
+  readonly held: HeldPercept[] = [];
+  private heldCount = 0;
+  private heldSeenCount = 0;
+  private lastMotor: { direction: number; speed: number; gait: 'walk' | 'run' } | null = null;
+  private lastSpeed: number | null = null;
   private determinedCount = 0;
   private structureChanges = 0;
   private foodGone = 0;
@@ -388,6 +416,9 @@ export class AfrBrain extends AfBrain {
       unconfirmed: this.unconfirmedCount,
       reached: this.reachedCount,
       reachRate: this.reachRate(),
+      bodySense: AFR.bodySense,
+      held: this.heldCount,
+      heldSeen: this.heldSeenCount,
     };
   }
 
@@ -597,6 +628,7 @@ export class AfrBrain extends AfBrain {
     this.updateDrives(p);
     this.memory.observe(p, () => false);
     this.perceive(p);
+    if (AFR.bodySense === 'held') this.senseBody(p);
 
     const cur = this.afAction;
     if (cur) this.stats.time[cur.kind] += p.dt;
@@ -616,7 +648,92 @@ export class AfrBrain extends AfBrain {
     this.eventFlag = null;
     this.ateFlag = false;
     this.prevPos = p.pos;
-    return this.motor(this.afAction!, p);
+    const cmd = this.motor(this.afAction!, p);
+    this.lastMotor = cmd.kind === 'move' ? { direction: cmd.direction, speed: cmd.speed, gait: cmd.gait } : null;
+    this.lastSpeed = p.speed ?? 0;
+    return cmd;
+  }
+
+  /**
+   * (dev.17) 身体の感覚 (§15)。直前の身体命令 (進む向きと速さ) と、固有感覚の速さを比べる。
+   * 体が命令の向きを向いているのに、自分の身体の加速の能力で出せるはずの速さが出なければ、体はその向きへ進めない (反射に抑えられた) と感じる。
+   * 感じた速さから、止まれる距離 (自分の減速の能力) の先に何かがあると分かる。その位置は、今見えている面の点のうち、進む体の幅に入り
+   * それを説明できる最も近い点 (視覚)。見えていなければ、進む向きの体の縁のすぐ先 (体の感覚だけ)。
+   * これは失敗の記録ではなく今の状況の知覚で、体がそこから離れると消える。真の世界は使わない。
+   */
+  private senseBody(p: Percept): void {
+    const r = this.profile.body.radius;
+    // 体から離れた知覚は、今の状況の知覚ではなくなる
+    for (let k = this.held.length - 1; k >= 0; k--) {
+      const h = this.held[k];
+      if (Math.hypot(h.pos.x - p.pos.x, h.pos.z - p.pos.z) > r + AFR.heldRange) this.held.splice(k, 1);
+    }
+    const m = this.lastMotor;
+    if (!m || m.speed === 0 || this.lastSpeed === null) return;
+    // 体が命令の向きを向いていなければ、速さが出ないのは向きを変えている途中だから (固有感覚の頭・体の向き)
+    if (Math.abs(wrapAngle(m.direction - p.heading)) > 0.05) return;
+    const b = this.profile.body;
+    const want = m.speed > 0 ? Math.min(m.speed, m.gait === 'run' ? b.runSpeed : b.walkSpeed) : Math.min(-m.speed, b.backSpeed);
+    const v0 = Math.abs(this.lastSpeed);
+    const v = Math.abs(p.speed ?? 0);
+    const step = b.accel * p.dt;
+    const expected = Math.min(want, v0 + step);
+    if (v >= expected - 0.5 * step) return;
+    const motion = m.speed > 0 ? p.heading : wrapAngle(p.heading + Math.PI);
+    // 感じた速さで止まれる距離 = 体の縁から何かまでの距離の目安
+    const f = v * p.dt + stopDistance(v, b.accel);
+    const ux = Math.cos(motion);
+    const uz = Math.sin(motion);
+    let best: Vec2 | null = null;
+    let bestFree = Infinity;
+    const sc = p.surfaces;
+    if (sc)
+      for (const ray of sc.rays) {
+        if (ray.height === null || ray.height <= b.stepHeight) continue;
+        const a = p.heading + ray.bearing;
+        const qx = p.pos.x + Math.cos(a) * ray.distance;
+        const qz = p.pos.z + Math.sin(a) * ray.distance;
+        const along = (qx - p.pos.x) * ux + (qz - p.pos.z) * uz;
+        const lat = (qx - p.pos.x) * uz - (qz - p.pos.z) * ux;
+        if (along <= 0 || Math.abs(lat) >= r) continue;
+        const free = along - Math.sqrt(r * r - lat * lat);
+        if (free < bestFree) {
+          bestFree = free;
+          best = { x: qx, z: qz };
+        }
+      }
+    const seen = best !== null && bestFree <= f + 0.1;
+    const pos = seen ? best! : { x: p.pos.x + ux * (r + f), z: p.pos.z + uz * (r + f) };
+    // 体の近く (今の状況) でなければ、ここでは扱わない (速いうちに抑えられた分は、近づいてから改めて感じる)
+    if (Math.hypot(pos.x - p.pos.x, pos.z - p.pos.z) > r + AFR.heldRange) return;
+    // 同じ所 (5cm 以内) の知覚は置き換える
+    const same = this.held.findIndex((h) => Math.hypot(h.pos.x - pos.x, h.pos.z - pos.z) < 0.05);
+    const percept: HeldPercept = { pos, time: p.time, via: seen ? 'vision' : 'body', motion };
+    if (same >= 0) this.held[same] = percept;
+    else {
+      this.held.push(percept);
+      this.heldCount++;
+      if (seen) this.heldSeenCount++;
+    }
+  }
+
+  /**
+   * (dev.17) 進めないと感じた所の知覚と自分の体の大きさから、この位置からこの向きへ体の縁が触れずに進める距離 (感じた所が無ければ Infinity)。
+   * 身体の反射と同じ幾何 (進む体の幅に入る点までの距離 − 体の半径の分)
+   */
+  heldFree(from: Vec2, motion: number): number {
+    if (AFR.bodySense !== 'held' || this.held.length === 0) return Infinity;
+    const r = this.profile.body.radius;
+    const ux = Math.cos(motion);
+    const uz = Math.sin(motion);
+    let free = Infinity;
+    for (const h of this.held) {
+      const along = (h.pos.x - from.x) * ux + (h.pos.z - from.z) * uz;
+      const lat = (h.pos.x - from.x) * uz - (h.pos.z - from.z) * ux;
+      if (along <= 0 || Math.abs(lat) >= r) continue;
+      free = Math.min(free, Math.max(0, along - Math.sqrt(r * r - lat * lat)));
+    }
+    return free;
   }
 
   /** 内受容感覚で、エネルギーの実際の減り方を身体の記述からの予測と比べる (食べたステップは除く) */
@@ -652,6 +769,11 @@ export class AfrBrain extends AfBrain {
     const el = p.time - cur.start;
     if (cur.kind === 'move' || cur.kind === 'back') {
       const motion = cur.kind === 'back' ? wrapAngle(p.heading + Math.PI) : cur.direction;
+      // (dev.17) 体が進めないと感じている向きなら、この運動は身体的に成り立たない (知覚による。時間や回数ではない)
+      if (this.heldFree(p.pos, motion) - stopDistance(Math.abs(cur.speed), this.profile.body.accel) < AFR.minMove) {
+        this.failDetail = '体が進めないと感じた';
+        return 'infeasible';
+      }
       const pr = this.probe(motion, p.pos, p.time, cur.speedLevel === 'run' ? 'run' : 'walk');
       if (pr.knownFree - stopDistance(Math.abs(cur.speed), this.profile.body.accel) < AFR.minMove) return 'edge';
       if (pd.path >= pd.record.pred.L - 1e-6) return 'completed';
@@ -674,7 +796,7 @@ export class AfrBrain extends AfBrain {
       const lv = cur.key.slice(-1);
       for (const kk of [(k + 1) % n, (k + n - 1) % n]) {
         const nb = cands.find((c) => c.key === `m${kk}${lv}`);
-        if (nb && nb.value > me.value) me = nb;
+        if (nb && nb.value > me.value && (AFR.bodySense === 'v1' || nb.feasibility > 0)) me = nb;
       }
       if (me.key !== cur.key) {
         cur.key = me.key;
@@ -1031,7 +1153,8 @@ export class AfrBrain extends AfBrain {
       let pr = probes.get(pk);
       if (!pr) probes.set(pk, (pr = this.probe(m.motion, p.pos, t, mode, cache)));
       const v = Math.abs(m.speed);
-      const Lk = Math.max(0, pr.knownFree - stopDistance(v, b.accel));
+      // (dev.17) 確かに進める距離は、空間の信念と、体が進めないと感じている所の知覚の両方で決まる
+      const Lk = Math.max(0, Math.min(pr.knownFree, this.heldFree(p.pos, m.motion)) - stopDistance(v, b.accel));
       const ok = Lk >= AFR.minMove;
       const L = ok ? Math.min(Lk, Lk * this.distRatio(m.level ?? 'slow')) : 0;
       const ux = Math.cos(m.motion);
