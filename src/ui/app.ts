@@ -31,7 +31,8 @@ import { APPROACH_LABELS, APPROACH_OUTCOMES } from '../sim/relations';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
 import { SPACE_COLORS, SceneView, type Layers, type SpaceSnapshot } from '../render/sceneView';
 import type { AgentTrialMetrics, MindStore, SimEvent, Simulation } from '../sim/simulation';
-import { PROFILES } from '../species/profiles';
+import { PHYSIOLOGY_CONDITIONS, PHYSIOLOGY_LABELS, PROFILES } from '../species/profiles';
+import { REVISIT_AFTER } from '../sim/survey';
 
 type RunState = 'stopped' | 'running' | 'paused';
 const RUN_LABEL: Record<RunState, string> = { stopped: '停止中', running: '実行中', paused: '一時停止中' };
@@ -376,6 +377,8 @@ export class LabApp {
     const learning = check(false);
     const headFixed = check(false);
     const goalOff = check(false);
+    const physiology = el('select');
+    for (const ph of PHYSIOLOGY_CONDITIONS) physiology.append(el('option', { value: ph.id }, PHYSIOLOGY_LABELS[ph.id] ?? ph.id));
     const purpose = el('p', { class: 'purpose' });
     p.append(
       lab('施設', scenario),
@@ -386,6 +389,7 @@ export class LabApp {
       lab('学習 (経験学習・v0.1 のみ)', learning),
       lab('頭を正面に固定 (B1・C1 の比較条件)', headFixed),
       lab('目的の保持なし (C1 の比較条件。B1 と同じ)', goalOff),
+      lab('生理条件 (研究用。P0 = 現行)', physiology),
     );
     const onCfg = () =>
       this.applyConfig({
@@ -398,8 +402,10 @@ export class LabApp {
         ablation: ablationFor(mind.value as MindModel, this.cfg.ablation, headFixed.checked, goalOff.checked),
         // v0.2 の知能は学習しない (E1 の範囲外)
         mode: learning.checked && mind.value === 'v0.1' ? 'hybrid' : 'rule-only',
+        // P0 (現行) は記録しない (従来の条件ファイルと同じ形)。実験記録の meta には常に生理条件を残す
+        physiology: physiology.value === 'P0' ? undefined : { ...PHYSIOLOGY_CONDITIONS.find((x) => x.id === physiology.value)! },
       });
-    for (const c of [scenario, species, mind, seed, learning, headFixed, goalOff]) c.addEventListener('change', onCfg);
+    for (const c of [scenario, species, mind, seed, learning, headFixed, goalOff, physiology]) c.addEventListener('change', onCfg);
 
     const io = el('div', { class: 'row' });
     const saveCond = el('button', {}, '条件を保存');
@@ -531,7 +537,7 @@ export class LabApp {
 
     this.ui = {
       purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, space, episodes, results, compare, log, info, overlay, start, pause,
-      controls: { scenario, species, mind, seed, learning, headFixed, goalOff },
+      controls: { scenario, species, mind, seed, learning, headFixed, goalOff, physiology },
     };
     this.syncControls();
     this.renderResults();
@@ -549,6 +555,7 @@ export class LabApp {
     (c.headFixed as HTMLInputElement).disabled = !hasHead(this.cfg.mindModel ?? 'v0.1');
     (c.goalOff as HTMLInputElement).checked = this.cfg.ablation?.goalRetention === false;
     (c.goalOff as HTMLInputElement).disabled = !hasGoals(this.cfg.mindModel ?? 'v0.1');
+    (c.physiology as HTMLSelectElement).value = this.cfg.physiology?.id ?? 'P0';
   }
 
   // ---------- パネルの更新 ----------
@@ -565,7 +572,8 @@ export class LabApp {
     const fixed =
       (hasHead(model) && this.cfg.ablation?.head === false ? ' (頭を正面に固定)' : '') +
       (model === 'c1' && this.cfg.ablation?.goalRetention === false ? ' (目的の保持なし)' : '');
-    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${MIND_MODEL_SHORT[model]}${fixed}${learn} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
+    const phys = this.cfg.physiology && this.cfg.physiology.id !== 'P0' ? ` · 生理 ${this.cfg.physiology.id} (消費 ${this.cfg.physiology.energyCostScale} 倍)` : '';
+    this.ui.overlay.textContent = `${s.scenario.name} · ${a.profile.label} · 知能 ${MIND_MODEL_SHORT[model]}${fixed}${learn}${phys} · ${RUN_LABEL[this.state]} · ${s.time.toFixed(1)}s`;
     this.renderDrives(a);
     this.renderPerceived(a);
     this.renderDecision(a);
@@ -958,11 +966,30 @@ export class LabApp {
       el('h3', {}, '個体と環境の物理的な関係'),
       rel,
       el('div', { class: 'legend' }, '「推定: 〜」は観察上の推定で、原因を断定するものではありません。'),
+      ...this.surveyBlock(a),
       ...(a.gaze.active ? this.gazeBlock(a) : []),
       ...(a.goals.active ? this.goalBlock(a) : []),
       ...(a.space.active ? this.spaceTruthBlock(a) : []),
       ...(a.episodes.active ? this.failureBlock(a) : []),
     );
+  }
+
+  /** (AF) 周囲の認識と活動の負担 (観察者の値。施設全体の割合は個体の判断には使われない) */
+  private surveyBlock(a: Agent): HTMLElement[] {
+    const s = a.survey.summary();
+    const e = a.energyUse;
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    const pct = (x: number | null) => (x === null ? '—' : `${(x * 100).toFixed(0)}%`);
+    add('施設のうち視野に入った区画', `${pct(s.seenShare)} (${s.newCells} 区画)`);
+    add('見直した区画', `${s.revisits} 回 (${REVISIT_AFTER} 秒以上見ていなかった区画)`);
+    add('休息・停止の開始', `休息 ${s.rest.count} 回 / 停止 ${s.halt.count} 回 (うち周囲を把握した状態 ${s.rest.lowUnknown} / ${s.halt.lowUnknown})`);
+    add('活動の負担 (倍率適用前)', `起きている ${e.loadAwake.toFixed(1)} · 休息 ${e.loadRest.toFixed(1)} · 移動 ${e.loadMove.toFixed(1)} → 実際の消費 ${e.spent.toFixed(1)} (×${a.energyCostScale})`);
+    return [
+      el('h3', {}, '周囲の認識と活動の負担 (観察)'),
+      kv,
+      el('div', { class: 'legend' }, '視野に入った区画・見直し・周囲の把握は、真の世界を使う観察者の値です (個体の判断には使われません)。個体自身の空間の知識による不確かさは記録 (CSV の belief_*) に残します。'),
+    ];
   }
 
   /** (C2b-1) 運動の単位: 意図 (手段)・開始時の期待・実行中の様子・直近の結果 (3 つの成果を分けて) */

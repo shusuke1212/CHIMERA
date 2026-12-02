@@ -18,6 +18,7 @@ import { SpaceObserver } from '../sim/space';
 import { EpisodeObserver } from '../sim/episodes';
 import { ActionObserver, type EndReason } from '../sim/observer';
 import { RelationObserver } from '../sim/relations';
+import { SurveyObserver } from '../sim/survey';
 import type { World } from '../world/world';
 
 export interface AgentStats {
@@ -75,11 +76,20 @@ export class Agent {
   readonly space: SpaceObserver;
   /** (C2b-1) 運動の単位の観察のまとめと、物理的な運動不能 (真の世界の側。判断には影響しない) */
   readonly episodes: EpisodeObserver;
+  /** (AF) 周囲の認識・情報の獲得と、停止・休息の状況の観察 (観察者の真の世界と個体の信念を分けて記録。判断には影響しない) */
+  readonly survey: SurveyObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
   /** 嗅覚を使うか (v0.1 の初回範囲では既定で OFF) */
   smell = false;
+  /** (AF) 研究用の生理条件: エネルギー消費の倍率 (1 = 現行。docs/DESIGN_AFFORDANCE.md §9.4) */
+  energyCostScale = 1;
+  /**
+   * (AF) エネルギー消費の内訳 (観察用。シミュレーションの状態には影響しない)。
+   * load* は倍率を掛ける前の活動負担 (起きている間の代謝・休息中の代謝・移動)、spent は実際に減ったエネルギー
+   */
+  readonly energyUse = { loadAwake: 0, loadRest: 0, loadMove: 0, spent: 0 };
   private seenTargets = new Map<string, Vec2>();
   private lastDecisionTime = -1;
   private episodeCount = 0;
@@ -112,6 +122,7 @@ export class Agent {
     this.goals = new GoalObserver(this.brain);
     this.space = new SpaceObserver(this.brain, profile);
     this.episodes = new EpisodeObserver(this.brain);
+    this.survey = new SurveyObserver(this.brain, profile.senses);
   }
 
   get species(): Species {
@@ -205,7 +216,18 @@ export class Agent {
     const ph = this.profile.physiology;
     const resting = this.brain.current?.id === 'rest';
     const gaitMul = this.body.gait === 'run' ? 1.6 : 1;
-    this.energy -= ph.metabolism * dt * (resting ? 0.5 : 1) + ph.moveCost * this.body.lastStepDistance * gaitMul;
+    const metab = ph.metabolism * dt * (resting ? 0.5 : 1);
+    const move = ph.moveCost * this.body.lastStepDistance * gaitMul;
+    const load = metab + move;
+    // 倍率 1 (P0) では従来と同じ式・同じ丸めになるよう、掛け算をしない (指紋を保つ)
+    const cost = this.energyCostScale === 1 ? load : load * this.energyCostScale;
+    const avail = this.energy;
+    this.energy -= cost;
+    if (resting) this.energyUse.loadRest += metab;
+    else this.energyUse.loadAwake += metab;
+    this.energyUse.loadMove += move;
+    this.energyUse.spent += Math.min(cost, Math.max(0, avail));
+    this.survey.afterStep(world, time, dt, self, Math.abs(this.body.speed), this.body.lastStepDistance);
     this.brain.addReward(((this.energy - before) / ph.maxEnergy) * REWARD_SCALE);
 
     if (this.energy <= 0) {

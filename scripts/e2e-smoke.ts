@@ -347,6 +347,19 @@ try {
   check('(AF-2) 餌のない施設 (何もない広場・見通しと回り込みの餌なし・隙間と低い壁の部屋) を選んで動かせる', af2.time > 0 && (await page.locator('#panel select').first().inputValue()) === 'gap-room' && af2.seenIds.length === 0);
   await page.screenshot({ path: `${outDir}/${label}-7-af2.png` });
 
+  // (AF) 研究用の生理条件 P1 を選んで動かせる。観察 (周囲の認識と活動の負担) が表示される
+  await page.getByLabel('生理条件 (研究用。P0 = 現行)').selectOption('P1');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(2000);
+  const ph = await snap(page);
+  const phText = await page.locator('#panel').innerText();
+  const overlayText = await page.locator('body').innerText();
+  check(
+    '(AF) 研究用の生理条件 P1 を選んで動かせ、周囲の認識と活動の負担 (観察) が表示される',
+    ph.time > 0 && overlayText.includes('生理 P1 (消費 0.25 倍)') && ['周囲の認識と活動の負担 (観察)', '施設のうち視野に入った区画', '活動の負担 (倍率適用前)', '(×0.25)'].every((k) => phText.includes(k)),
+  );
+  await page.getByLabel('生理条件 (研究用。P0 = 現行)').selectOption('P0');
+
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
     check('外部通信を禁止する CSP が設定されている', /default-src 'none'/.test(csp) && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp));
