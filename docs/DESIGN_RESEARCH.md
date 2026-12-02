@@ -11,7 +11,8 @@
 | B1 | `b1` | R1 + 頭部と注意・空間の知識 (`docs/DESIGN_BODY.md` §6)。**頭を正面に固定すると R1 と完全に同一** (指紋で検査)。C 系の比較基準として凍結 | あり |
 | C1 | `c1` | B1 + 目的の保持と、変更・放棄の判断 (`docs/DESIGN_COORDINATION.md` §3)。**目的の保持を外すと B1 と完全に同一** (指紋で検査) | あり |
 | C2a | `c2a` | C1 + 空間の特徴の信念と、身体と空間の関係の評価・表示・観察 (`docs/DESIGN_COORDINATION.md` §4.9)。**挙動は C1 と完全に同一** (指紋で検査) | あり |
-| C2b〜C4 | (未実装) | C2b-1 運動の単位の期待・結果の観察 (挙動は変えない)、C2b-2 知能による手段の選択、C2b-3 経験による手段の再評価 (`docs/DESIGN_COORDINATION.md` §4.11)、C3 目的と通過に必要な情報の注意、C4 中心と周辺の知覚・運動制御の層 | — |
+| C2b-1 | `c2b1` | C2a + 運動の単位の意図・期待・結果・3 つの成果の観察 (`docs/DESIGN_COORDINATION.md` §4.11.14)。**挙動は C2a と完全に同一** (指紋で検査) | あり |
+| C2b-2〜C4 | (未実装) | C2b-2 知能による手段の選択、C2b-3 経験による手段の再評価 (`docs/DESIGN_COORDINATION.md` §4.11)、C3 目的と通過に必要な情報の注意、C4 中心と周辺の知覚・運動制御の層 | — |
 
 - 研究用モデルは `DriveBrain` の設定 (`DriveBrainOptions`) で作る。v0.2 は常に既定設定で動く。
 - **修正の効果** = R1 − v0.2、**知能の改善の効果** = R2 以降 − R1。
@@ -27,7 +28,8 @@
 | 頭を正面に固定する (B1・C1) | `ablation.head = false` | `--ablate head` |
 | 目的の保持を外す (C1 のみ。B1 と同一) | `ablation.goalRetention = false` | `--ablate goal` |
 | 運動の失敗を目的の評価に入れない (C1・C2a) | `ablation.motorFailure = false` | `--ablate motorfail` |
-| 空間の推定を持たない (C2a のみ。C1 と同一) | `ablation.spaceBelief = false` | `--ablate space` |
+| 空間の推定を持たない (C2a・C2b-1。C1 と同一) | `ablation.spaceBelief = false` | `--ablate space` |
+| 運動の単位の観察をしない (C2b-1 のみ。C2a と同一) | `ablation.motorEpisodes = false` | `--ablate episodes` |
 
 - 比較条件は記録の `meta.conditions.ablated` と CSV の `ablated` 列に残る。凍結モデルに付けるとエラーになる。
 - 比較条件で乱数の消費順が変わり、同じシードでも途中から別の経過になる。比較は多数のシードの組で行い、差の平均と標準誤差で判断する

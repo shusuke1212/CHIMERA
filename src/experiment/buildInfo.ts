@@ -26,7 +26,7 @@ export function channelFromPath(pathname: string): Channel {
 
 declare const __CHIMERA_BUILD__: Omit<BuildInfo, 'name'> | undefined;
 
-export const APP_VERSION = '0.2.0-dev.9';
+export const APP_VERSION = '0.2.0-dev.10';
 
 export const BUILD_INFO: BuildInfo =
   typeof __CHIMERA_BUILD__ !== 'undefined'

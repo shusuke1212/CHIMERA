@@ -271,6 +271,17 @@ function observationCells(o: AgentTrialMetrics['observation']): string[] {
   ];
 }
 
+function episodeCells(e: NonNullable<AgentTrialMetrics['observation']>['episodes']): string[] {
+  if (!e) return Array(18).fill('');
+  const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
+  return [
+    String(e.episodes), String(e.motionEpisodes), n(e.meanExecution), n(e.meanAlignment), n(e.reflexShare), n(e.motionOkGoalNo), n(e.goalOkMotionNo), n(e.infoShare),
+    n(e.goalByMove), n(e.goalByInfo), n(e.goalByTarget),
+    ...[e.surprise.confirm, e.surprise.newInfo, e.surprise.errorLow, e.surprise.errorMid, e.surprise.errorHigh].map(String),
+    String(e.recognizedFailures), String(e.physicalBlocks),
+  ];
+}
+
 function spaceCells(s: NonNullable<AgentTrialMetrics['observation']>['space']): string[] {
   if (!s) return Array(PASSABILITIES.length + 5).fill('');
   const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
@@ -349,6 +360,10 @@ export function toCSV(result: ExperimentResult): string {
     // space_*: C2a の空間の推定 (試行の終わりの区分ごとの区画数と、真の地形との比較)。C2a のみ値が入る
     'body_stuck_events', ...PASSABILITIES.map((p) => `space_${p}`), 'space_false_blocked', 'space_false_passable',
     'space_low_wall_blocked', 'space_low_wall_unknown', 'space_covered',
+    // v0.2.0-dev.10 で末尾に追加 (C2b-1 運動の単位の観察。C2b-1 のみ値が入る)
+    'ep_count', 'ep_motion', 'ep_execution', 'ep_alignment', 'ep_reflex_share', 'ep_motion_ok_goal_no', 'ep_goal_ok_motion_no', 'ep_info_share',
+    'ep_goal_by_move', 'ep_goal_by_info', 'ep_goal_by_target', 'ep_confirm', 'ep_new_info', 'ep_error_low', 'ep_error_mid', 'ep_error_high',
+    'ep_recognized_failures', 'phys_blocks',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -367,6 +382,7 @@ export function toCSV(result: ExperimentResult): string {
         ...goalCells(a.observation?.goals),
         a.observation?.bodyStuckEvents === undefined ? '' : String(a.observation.bodyStuckEvents),
         ...spaceCells(a.observation?.space),
+        ...episodeCells(a.observation?.episodes),
       ].join(','),
     ),
   );

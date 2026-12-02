@@ -190,7 +190,7 @@ export class Simulation {
         learnerUpdates: a.brain.learner.updates,
         mindModel: a.mindModel,
         timeShare: share(a.timeByOption),
-        observation: { ...a.observer.summary(), relations: a.relations.summary(), ...(a.gaze.active ? { gaze: a.gaze.summary() } : {}), ...(a.goals.active ? { goals: a.goals.summary() } : {}), ...(a.space.active ? { space: a.space.summary(this.world, this.time)! } : {}) },
+        observation: { ...a.observer.summary(), relations: a.relations.summary(), ...(a.gaze.active ? { gaze: a.gaze.summary() } : {}), ...(a.goals.active ? { goals: a.goals.summary() } : {}), ...(a.space.active ? { space: a.space.summary(this.world, this.time)! } : {}), ...(a.episodes.active ? { episodes: a.episodes.summary()! } : {}) },
         ...(a.brain instanceof DriveBrain && a.brain.meanDrives() ? { meanDrives: a.brain.meanDrives()! } : {}),
       })),
     };

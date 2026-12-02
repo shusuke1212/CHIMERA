@@ -20,7 +20,8 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasGoals, hasHead, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasGoals, hasHead, hasSpace, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import type { MotorEpisode } from '../mind/motorEpisodes';
 import { SPACE_CHANNEL_LABELS, TALL } from '../mind/spaceBelief';
 import { MOTION_MODE_LABELS, PASSABILITIES, PASSABILITY_LABELS, assessCell, bodyCapabilities, surfaceMeaning, type CellAssessment } from '../mind/traversal';
 import { GOAL_KIND_LABELS, GOAL_OUTCOME_LABELS, GOAL_OUTCOMES, GoalBrain } from '../mind/goalBrain';
@@ -47,13 +48,14 @@ const CHANNEL = channelFromPath(typeof location === 'undefined' ? '' : location.
 /** 画面の条件から比較条件を作る。研究用モデル以外は無し。「頭を正面に固定」は B1・C1、「目的の保持なし」は C1 のときだけ */
 function ablationFor(model: MindModel, prev: Ablation | undefined, headFixed: boolean, goalOff: boolean): Ablation | undefined {
   if (!isResearchModel(model)) return undefined;
-  const { head: _head, goalRetention: _goal, motorFailure: _motor, spaceBelief: _space, ...rest } = prev ?? {};
+  const { head: _head, goalRetention: _goal, motorFailure: _motor, spaceBelief: _space, motorEpisodes: _ep, ...rest } = prev ?? {};
   const next: Ablation = {
     ...rest,
     ...(hasHead(model) && headFixed ? { head: false } : {}),
     ...(hasGoals(model) && goalOff ? { goalRetention: false } : {}),
     ...(hasGoals(model) && prev?.motorFailure === false ? { motorFailure: false } : {}),
-    ...(model === 'c2a' && prev?.spaceBelief === false ? { spaceBelief: false } : {}),
+    ...(hasSpace(model) && prev?.spaceBelief === false ? { spaceBelief: false } : {}),
+    ...(model === 'c2b1' && prev?.motorEpisodes === false ? { motorEpisodes: false } : {}),
   };
   return Object.keys(next).length > 0 ? next : undefined;
 }
@@ -76,6 +78,7 @@ const COMPARE_SETS: Record<string, { label: string; keys: string[] }> = {
   b1: { label: 'B1 (R1・B1・B1 頭固定)', keys: ['r1', 'b1', 'b1-head-fixed'] },
   c1: { label: 'C1 (B1・C1)', keys: ['b1', 'c1'] },
   c2a: { label: 'C2a (C1・C2a)', keys: ['c1', 'c2a'] },
+  c2b1: { label: 'C2b-1 (C2a・C2b-1)', keys: ['c2a', 'c2b1'] },
 };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text = '') => {
@@ -204,7 +207,7 @@ export class LabApp {
   private busy = false;
   private lastLoggedEvents = -1;
   private ui!: Record<
-    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'mapTitle' | 'mapLegend' | 'space' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
+    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'mapTitle' | 'mapLegend' | 'space' | 'episodes' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
     HTMLElement
   > & { start: HTMLButtonElement; pause: HTMLButtonElement; controls: Record<string, HTMLInputElement | HTMLSelectElement> };
 
@@ -481,6 +484,7 @@ export class LabApp {
     const mapLegend = el('div', { class: 'legend' }, '青: 滞在した場所 / 黄: 最後に確認したターゲット / 白: 現在地');
     // (C2a) 空間の推定 (C2a のときだけ中身が入る)
     const space = el('div');
+    const episodes = el('div');
     p.append(
       el('h2', { class: 'perceived' }, '動物の認識 — 動物が知っていること'),
       drives,
@@ -489,6 +493,7 @@ export class LabApp {
       map,
       mapLegend,
       space,
+      episodes,
       decision,
     );
 
@@ -525,7 +530,7 @@ export class LabApp {
     this.viewport.append(overlay, legend);
 
     this.ui = {
-      purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, space, results, compare, log, info, overlay, start, pause,
+      purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, space, episodes, results, compare, log, info, overlay, start, pause,
       controls: { scenario, species, mind, seed, learning, headFixed, goalOff },
     };
     this.syncControls();
@@ -567,6 +572,7 @@ export class LabApp {
     this.renderTruth(a);
     this.renderMap(a);
     this.renderSpace(a);
+    this.renderEpisodes(a);
     this.renderLog();
   }
 
@@ -880,6 +886,22 @@ export class LabApp {
         if (!sp.length) return '—';
         return `${pct(mean(sp.map((x) => x!.falseBlockedShare ?? 0)))} / ${pct(mean(sp.map((x) => x!.falsePassableShare ?? 0)))}`;
       }),
+      row('(C2b-1) 運動の成果: 実行率 / 向きの一致 / 反射の割合', (m) => {
+        const es = out[m].map((a) => a.observation?.episodes).filter((x) => x !== undefined);
+        if (!es.length) return '—';
+        const g = (f: (e: NonNullable<(typeof es)[number]>) => number | null) => mean(es.map((e) => f(e!) ?? NaN).filter((x) => !Number.isNaN(x)));
+        return `${g((e) => e.meanExecution).toFixed(2)} / ${g((e) => e.meanAlignment).toFixed(2)} / ${pct(g((e) => e.reflexShare))}`;
+      }),
+      row('(C2b-1) 運動は意図どおりだが目的に寄与しない / 情報の成果がある', (m) => {
+        const es = out[m].map((a) => a.observation?.episodes).filter((x) => x !== undefined);
+        if (!es.length) return '—';
+        return `${pct(mean(es.map((e) => e!.motionOkGoalNo ?? 0)))} / ${pct(mean(es.map((e) => e!.infoShare ?? 0)))}`;
+      }),
+      row('(C2b-1) 失敗: 計測上 / 物理的 / 個体が認識', (m) => {
+        const es = out[m].filter((a) => a.observation?.episodes);
+        if (!es.length) return '—';
+        return [mean(es.map((a) => a.observation!.bodyStuckEvents ?? 0)), mean(es.map((a) => a.observation!.episodes!.physicalBlocks)), mean(es.map((a) => a.observation!.episodes!.recognizedFailures))].map((x) => x.toFixed(1)).join(' / ');
+      }),
       row('(C1) 目的: 達成 / 変更 / 放棄 / 反射', (m) => {
         const gs = out[m].map((a) => a.observation?.goals?.goals).filter((g) => g !== undefined);
         if (!gs.length) return '—';
@@ -939,7 +961,67 @@ export class LabApp {
       ...(a.gaze.active ? this.gazeBlock(a) : []),
       ...(a.goals.active ? this.goalBlock(a) : []),
       ...(a.space.active ? this.spaceTruthBlock(a) : []),
+      ...(a.episodes.active ? this.failureBlock(a) : []),
     );
+  }
+
+  /** (C2b-1) 運動の単位: 意図 (手段)・開始時の期待・実行中の様子・直近の結果 (3 つの成果を分けて) */
+  private renderEpisodes(a: Agent): void {
+    const m = a.brain instanceof GoalBrain ? a.brain.episodes : null;
+    if (!m) {
+      this.ui.episodes.replaceChildren();
+      return;
+    }
+    const f = (x: number | null | undefined, d = 2) => (x === null || x === undefined ? '—' : x.toFixed(d));
+    const intent = (e: MotorEpisode) =>
+      e.intent.kind === 'goto'
+        ? `${OPTION_LABELS[e.option]} (${e.intent.mode === 'run' ? '走る' : '歩く'}、目標 ${e.intent.target ? xz(e.intent.target) : '—'})`
+        : `${OPTION_LABELS[e.option]} (${e.intent.kind === 'turn' ? 'その場で回る' : '止まる'})`;
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    const e = m.current;
+    if (e) {
+      const x = e.expect;
+      add('今の運動 (意図)', intent(e));
+      add('開始時の期待', e.intent.kind === 'goto'
+        ? `目標への直線: 通過可能 ${x.path.passable}・負荷 ${x.path.costly}・不能 ${x.path.blocked}・判断できない ${x.path.unknown} 区画 (確かさ ${f(x.pathConfidence)})${x.firstBlockedAt !== null ? ` / ${x.firstBlockedAt.toFixed(1)}m 先で通過不能と推定` : ''} / 目的までの推定コスト ${f(x.costToGoal, 1)}`
+        : '移動しない運動');
+      add('経過', `${(this.sim.time - e.start).toFixed(1)}秒`);
+    }
+    const rows = m.history.slice(-5).reverse().map((h) => {
+      const r = h.result!;
+      return [
+        `${h.start.toFixed(0)}s ${OPTION_LABELS[h.option]}`,
+        `${r.duration.toFixed(1)}秒`,
+        r.execution === null ? '—' : `実行 ${f(r.execution)} / 向き ${f(r.alignment)} / 反射 ${(r.reflexShare * 100).toFixed(0)}%`,
+        r.goal ? `${f(r.goal.total, 1)} (移動 ${f(r.goal.move, 1)} / 情報 ${f(r.goal.info, 1)} / 対象 ${f(r.goal.target, 1)})` : '—',
+        `判明 ${r.info.newlyKnown} / 誤り ${r.info.corrected}`,
+      ];
+    });
+    this.ui.episodes.replaceChildren(
+      el('h3', {}, '運動の予測と結果 (C2b-1)'),
+      kv,
+      table(['運動', '長さ', '運動の成果', '目的への寄与 (推定コストの減少)', '情報の成果 (区画)'], rows, 'まだ終わった運動はありません'),
+      el(
+        'div',
+        { class: 'legend' },
+        'C2b-1 の「意図」は目標と運動方法だけで、進む向きは身体の反射が決めています (反射の割合)。運動の成果・目的への寄与・情報の成果は別々に評価し、1 つの成否にまとめていません。観察だけで、行動には使っていません。',
+      ),
+    );
+  }
+
+  /** (C2b-1) 失敗の 3 つの区別 (観察側。混同しない) */
+  private failureBlock(a: Agent): HTMLElement[] {
+    const s = a.episodes.summary();
+    const o = a.observer.summary();
+    if (!s) return [];
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    add('計測上の失敗 (直線距離の行き詰まり判定)', `${o.bodyStuckEvents ?? 0}回`);
+    add('物理的な運動不能 (押し戻されて動けなかった)', `${s.physicalBlocks}回`);
+    add('個体が認識した失敗 (意図した向きへ進めなかった運動)', `${s.recognizedFailures}回`);
+    add('運動は意図どおりだが目的に寄与しない', s.motionOkGoalNo === null ? '—' : `${(s.motionOkGoalNo * 100).toFixed(0)}%`);
+    return [el('h3', {}, '失敗の 3 つの区別'), kv];
   }
 
   /** (C2a) 空間の推定と真の地形の比較 (観察側。推定の誤りも観察対象) */

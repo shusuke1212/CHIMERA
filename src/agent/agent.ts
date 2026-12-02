@@ -14,6 +14,7 @@ import type { SpeciesProfile } from '../species/profiles';
 import { GazeObserver } from '../sim/gaze';
 import { GoalObserver } from '../sim/goals';
 import { SpaceObserver } from '../sim/space';
+import { EpisodeObserver } from '../sim/episodes';
 import { ActionObserver, type EndReason } from '../sim/observer';
 import { RelationObserver } from '../sim/relations';
 import type { World } from '../world/world';
@@ -71,6 +72,8 @@ export class Agent {
   readonly goals: GoalObserver;
   /** (C2a) 空間の推定の観察 (真の地形と比べる観察側。判断には影響しない) */
   readonly space: SpaceObserver;
+  /** (C2b-1) 運動の単位の観察のまとめと、物理的な運動不能 (真の世界の側。判断には影響しない) */
+  readonly episodes: EpisodeObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -107,6 +110,7 @@ export class Agent {
     this.gaze = new GazeObserver(this.brain, profile);
     this.goals = new GoalObserver(this.brain);
     this.space = new SpaceObserver(this.brain, profile);
+    this.episodes = new EpisodeObserver(this.brain);
   }
 
   get species(): Species {
@@ -175,6 +179,7 @@ export class Agent {
     this.body.step(dt, world);
     this.observer.afterMove(dt, this.body.lastStepDistance, this.body.stuck);
     this.gaze.afterMove(dt, this.body);
+    this.episodes.afterMove(this.body, dt);
 
     const before = this.energy;
     const ateIds: string[] = [];
