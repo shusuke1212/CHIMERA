@@ -9,6 +9,7 @@ import { DriveBrain, V02_OPTIONS, type ActiveOption } from './driveBrain';
 import type { QLearner } from './learner';
 import type { OptionId } from './options';
 import type { Percept } from './perception';
+import type { AfrDetail } from './afrBrain';
 import { SpaceBelief } from './spaceBelief';
 import { assessCell, bodyCapabilities, type BodyCapabilities, type CellAssessment } from './traversal';
 
@@ -128,6 +129,8 @@ export interface AfCandidate {
   };
   value: number;
   prob: number;
+  /** (afr) afr の評価の内訳。AF-3 では無い (terms は 0) */
+  afr?: AfrDetail;
 }
 
 export type AfChangeReason = 'start' | 'better' | 'infeasible' | 'finished';
@@ -183,16 +186,16 @@ const KINDS: AfKind[] = ['move', 'back', 'turn', 'stand', 'rest'];
 export class AfBrain extends DriveBrain {
   /** (C2a) 空間の特徴の信念 */
   readonly space: SpaceBelief;
-  private readonly caps: Record<'walk' | 'run', BodyCapabilities>;
-  private nextEval = 0;
+  protected readonly caps: Record<'walk' | 'run', BodyCapabilities>;
+  protected nextEval = 0;
   /** 直近の評価 (表示用。変更しなかった評価も含む) */
   lastCandidates: AfCandidate[] = [];
   lastAf: AfDecision | null = null;
   /** 直近の行動の変更の理由 (行動の観察が使う) */
   lastChange: AfChangeReason = 'start';
-  private stallFor = 0;
+  protected stallFor = 0;
   private infoPending = 0;
-  private readonly stats = {
+  protected readonly stats = {
     time: Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<AfKind, number>,
     changes: { start: 0, better: 0, infeasible: 0, finished: 0 } as Record<AfChangeReason, number>,
     adjustments: 0,
@@ -212,11 +215,16 @@ export class AfBrain extends DriveBrain {
       spatialKnowledge: true,
       headAttention: true,
     });
-    this.space = new SpaceBelief(world.width, world.depth, profile.body.radius);
+    this.space = this.createSpace(world, profile.body.radius);
     this.caps = {
       walk: bodyCapabilities(profile, 'walk'),
       run: bodyCapabilities(profile, 'run'),
     };
+  }
+
+  /** 空間の特徴の信念を作る (afr は保持の見込みを変えた信念を使う。AF-3 は C2a と同じ) */
+  protected createSpace(world: { width: number; depth: number }, radius: number): SpaceBelief {
+    return new SpaceBelief(world.width, world.depth, radius);
   }
 
   /** (C2a と同じ) 知覚に細かい奥行きと足元の区画を入れてほしい */
@@ -257,7 +265,7 @@ export class AfBrain extends DriveBrain {
 
   /** 空腹は AF-4 まで評価に入れない (注意の食べ物の項にも渡さない) */
   override attentionInput(p: Percept) {
-    return { ...super.attentionInput(p), hunger: 0, foodCues: [] };
+    return { ...super.attentionInput(p), hunger: 0, foodCues: [] as { pos: Vec2; weight: number }[] };
   }
 
   override decide(p: Percept, ctx: BrainContext): MotorCommand {
@@ -287,7 +295,7 @@ export class AfBrain extends DriveBrain {
   // ---------- 候補と評価 ----------
 
   /** 今の行動が身体的に成り立たなくなったか (成り立たなければ、継続性に関係なくすぐ選び直す。§7.3) */
-  private infeasible(cur: AfAction, p: Percept): string | null {
+  protected infeasible(cur: AfAction, p: Percept): string | null {
     if (cur.kind === 'turn') return cur.turnTo !== null && Math.abs(wrapAngle(cur.turnTo - p.heading)) < 0.05 ? 'finished' : null;
     if (cur.kind !== 'move' && cur.kind !== 'back') return null;
     const motion = cur.kind === 'back' ? wrapAngle(p.heading + Math.PI) : cur.direction;
@@ -303,7 +311,7 @@ export class AfBrain extends DriveBrain {
   }
 
   /** 進む向きに沿って、信念から「確かに空いている距離」と「通れない証拠までの距離」・面の近さを調べる */
-  private probe(angle: number, from: Vec2, time: number, mode: 'walk' | 'run', cache?: Map<number, CellAssessment>): { knownFree: number; blockedAt: number; near: number[] } {
+  protected probe(angle: number, from: Vec2, time: number, mode: 'walk' | 'run', cache?: Map<number, CellAssessment>): { knownFree: number; blockedAt: number; near: number[] } {
     const cap = this.caps[mode];
     const dx = Math.cos(angle);
     const dz = Math.sin(angle);
@@ -650,7 +658,7 @@ export class AfBrain extends DriveBrain {
   }
 
   /** 身体命令 (AF-1 の move。止まる・休むは idle)。見る方向は B1 の注意が決める */
-  private motor(a: AfAction, p: Percept): MotorCommand {
+  protected motor(a: AfAction, p: Percept): MotorCommand {
     let motor: MotorCommand;
     switch (a.kind) {
       case 'move':
@@ -704,7 +712,7 @@ export class AfBrain extends DriveBrain {
   }
 }
 
-function stopDistance(v: number, accel: number): number {
+export function stopDistance(v: number, accel: number): number {
   return (v * v) / (2 * accel);
 }
 

@@ -7,6 +7,7 @@ import { Brain, type MindMode } from '../mind/brain';
 import { DriveBrain } from '../mind/driveBrain';
 import { GoalBrain } from '../mind/goalBrain';
 import { AfBrain } from '../mind/afBrain';
+import { AfrBrain } from '../mind/afrBrain';
 import { RandomWalkBrain } from '../mind/randomWalkBrain';
 import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/mind';
 import type { QLearner } from '../mind/learner';
@@ -117,11 +118,13 @@ export class Agent {
       ? new Brain(profile, mode, learner, world.cfg)
       : mindModel === 'af3'
         ? new AfBrain(profile, learner, world.cfg, e01) // (AF-3) 身体的に可能な行動の候補と評価
-        : mindModel === 'random'
-          ? new RandomWalkBrain(profile, learner, world.cfg, e01)
-          : opts.goalRetention
-            ? new GoalBrain(profile, learner, world.cfg, e01, opts) // (C1) 目的を運動とは別に保持する
-            : new DriveBrain(profile, learner, world.cfg, e01, opts);
+        : mindModel === 'afr'
+          ? new AfrBrain(profile, learner, world.cfg, e01) // (afr) 内部状態のずれを減らす見込みで選ぶ研究仮説
+          : mindModel === 'random'
+            ? new RandomWalkBrain(profile, learner, world.cfg, e01)
+            : opts.goalRetention
+              ? new GoalBrain(profile, learner, world.cfg, e01, opts) // (C1) 目的を運動とは別に保持する
+              : new DriveBrain(profile, learner, world.cfg, e01, opts);
     this.observer = new ActionObserver(this.brain);
     this.relations = new RelationObserver(this.brain, profile.senses, profile.body.radius);
     this.gaze = new GazeObserver(this.brain, profile);

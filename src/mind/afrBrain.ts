@@ -1,0 +1,1011 @@
+import { wrapAngle } from '../core/math';
+import type { Rng } from '../core/rng';
+import type { Vec2 } from '../core/types';
+import type { MotorCommand } from '../body/body';
+import type { SpeciesProfile } from '../species/profiles';
+import { AfBrain, stopDistance, type AfAction, type AfCandidate, type AfChangeReason, type AfKind, type SpeedLevel } from './afBrain';
+import type { BrainContext } from './brain';
+import type { DriveInput } from './drives';
+import type { QLearner } from './learner';
+import type { OptionId } from './options';
+import type { Percept } from './perception';
+import { SpaceBelief, type SpaceChannel } from './spaceBelief';
+import { assessCell, type CellAssessment } from './traversal';
+
+/**
+ * (afr) AF 系の再設計の研究用モデル (docs/DESIGN_AFR.md)。研究仮説の実装で、評価理論の妥当性は検証の対象。
+ *
+ * 知覚 → 記憶 (内容と「今もそのままである」見込みを分ける) → 身体的に可能な行動の候補 → 評価 (内部状態の全体のずれ) → 行動の継続・変更 → 身体命令
+ *
+ * - 候補は AF-3 と同じ集合 (向き × 速さ・下がる・その場で向きを変える・止まって見る・休む)。状況で出し入れせず、餌の方向の候補も足さない (§11.3)。
+ * - 運動は、信念で確かに通れる範囲の中だけで成り立つ。未知の区画には入らない。未知を確率の固定値で埋めない (§11.4)。
+ * - 行動の価値 = 何もしなかった場合と比べて、内部状態の全体のずれ D がどれだけ減るか (時間あたり。§4・§11.2)。
+ *   D = (Σ w·dⁿ)^(1/m)。d は疲労・エネルギーの不足・好奇心の設定値からのずれ。固定の優先順位や、最大の欲求だけで決めることはしない。
+ * - 好奇心は独立した内部状態 (時間とともに上がる)。満たすのは「新しく分かったこと」(判断できなかった区画が判断できるようになった・変化が分かった) だけ。
+ * - 予測 (分かる量・進める距離・エネルギーの消費) と信念 (変わりやすさ) を、同じ試行の中の結果で補正する。行動の価値は学習しない (§6・§11.5)。
+ * - 判断の材料は知覚と自分の記憶・身体の記述だけ。`ctx.rng` 以外の ctx (真の世界を問い合わせる機能) は使わない。
+ */
+
+/** 仮置きの数値 (docs/DESIGN_AFR.md §2.2・§4.1・§11.4)。研究用の感度の確認のため、スクリプトから変えられる */
+export const AFR = {
+  /** 駆動関数 D = (Σ w·dⁿ)^(1/m) (Keramati & Gutkin 2014 の形。値は仮置き) */
+  n: 4,
+  m: 3,
+  w: { energy: 1, fatigue: 1, curiosity: 1 },
+  /** 価値の基準: 'rate' = 時間あたり (既定)、'total' = 行動全体 (短い行動が有利になるかを確かめる比較用) */
+  valueBasis: 'rate' as 'rate' | 'total',
+  /** 評価の周期 (秒)。足元の知覚の更新 (0.2 秒) に合わせる。行動の長さは決めない */
+  evaluateEvery: 0.2,
+  /**
+   * 選ぶときの温度と、変更に必要な価値の差 (どちらも、その時点の候補の価値の幅に対する割合)。
+   * 変更の差は温度の 3 倍: 確率的に選んだ直後に、選択の揺らぎの範囲の差で取り消さないため (選ばれやすさの比で約 20 倍の差)
+   */
+  switchMargin: 0.3,
+  temperature: 0.1,
+  /** 変わりやすさの初期値 (1 回分の経験として足す: 起きた回数 / 経過時間 (秒))。面・床などの構造と、食べ物として知覚した物体 */
+  volatilityPrior: { structure: { events: 1, time: 600 }, food: { events: 1, time: 120 } },
+  /** 好奇心の満たされ方の倍率 (1 = 1 か所から足元が見える範囲を判断しきると好奇心 1 が満たされる。感度の確認用) */
+  curiosityScale: 1,
+  /** 判断できるようになった区画あたり、食べ物を見つける見込みの事前の値 (1 回分の経験として足す: 見つけた数 / 区画数)。§11.4 の 1 */
+  foodFindPrior: { found: 1, cells: 400 },
+  /** 食べ物 1 個で得られるエネルギー (最大に対する割合) の生まれつきの見込み (1 回分の経験として足す)。§11.4 の 2 */
+  foodGainPrior: 0.2,
+  /** 予測の補正の事前の重み (予測どおりだったとみなす量): 区画数、距離 (m)、エネルギーの消費 (代謝の秒数) */
+  calib: { cells: 10, meters: 1, energySeconds: 5 },
+  /** 情報の見込みの光線の数と、移動中の見る位置の間隔 (m) */
+  viewRays: 24,
+  viewpointSpacing: 2,
+  /** 足元が見える距離 (m)。自分の知覚の性質 (agent.ts の FLOOR_RANGE と同じ) */
+  floorRange: 6,
+  /** 口が届く距離 (体の半径の外側、m)。身体の記述 (agent.ts の EAT_REACH と同じ) */
+  eatReach: 0.4,
+  /** 食べ物に届くかを確かめる情報: 食べ物までの間の幅と、食べ物の周り (m) */
+  corridor: 0.75,
+  foodSurround: 1.5,
+  /** これより短い移動は成り立たない (m) */
+  minMove: 0.1,
+  /** 見通せない面の証拠がこれ以上ある区画を視線が通り抜けたら「変わった」(再確認) */
+  changeEvidence: 0.5,
+  /** 観察用の区分の目安 (判断には使わない): 欲求のずれがこれ以上なら「理由はあった」 */
+  needObserve: 0.5,
+};
+
+export type AfrTerm = 'cost' | 'rest' | 'info' | 'eat' | 'inst';
+
+export const AFR_TERM_LABELS: Record<AfrTerm, string> = {
+  cost: '身体の負担 (エネルギー・疲労)',
+  rest: '休息 (疲労の回復・代謝)',
+  info: '好奇心 (新しく分かる見込み)',
+  eat: '食べる見込み',
+  inst: '空腹のための情報',
+};
+
+/** 候補ごとの afr の評価 (表示・記録用) */
+export interface AfrDetail {
+  /** 見込みの所要時間 (秒。次の移動を含む) と進む距離 (m、補正後) */
+  T: number;
+  L: number;
+  /** 判断できるようになると見込む区画 (補正前) と、変わっていたと分かる見込み (再確認) */
+  cells: number;
+  recheck: number;
+  /** 補正後の「新しく分かる」見込み */
+  expected: number;
+  /** D の減り方の内訳 (何もしなかった場合との差。順に積んだ差なので合計は total に一致) */
+  gains: Record<AfrTerm, number>;
+  total: number;
+  /** 食べる見込みの対象と、その確からしさ (存在の見込み)。via: この行動の中 / 次の移動で */
+  eat: { id: string; p: number; via: 'path' | 'next' } | null;
+}
+
+export type AfrEnd = 'completed' | 'edge' | 'better' | 'infeasible' | 'event' | 'ate';
+export const AFR_ENDS: AfrEnd[] = ['completed', 'edge', 'better', 'infeasible', 'event', 'ate'];
+export const AFR_END_LABELS: Record<AfrEnd, string> = {
+  completed: '見込みの終わりに達した',
+  edge: '確かに通れる範囲の端に着いた',
+  better: '他の候補の価値が上回った',
+  infeasible: '身体的に成り立たなくなった',
+  event: '予測と違う知覚の後の評価で変えた',
+  ate: '食べた',
+};
+
+/** 止まる・休むを選んだ理由の区分 (§4.3。選んだ時点の判断) */
+export type AfrStop = 'noReason' | 'noProspect' | 'outweighed';
+export const AFR_STOPS: AfrStop[] = ['noReason', 'noProspect', 'outweighed'];
+export const AFR_STOP_LABELS: Record<AfrStop, string> = {
+  noReason: '動く理由が無かった',
+  noProspect: '理由はあったが、満たせる見込みのある移動が無かった',
+  outweighed: '見込みのある移動はあったが、評価で負けた',
+};
+
+export interface FoodBelief {
+  id: string;
+  /** 推定位置 (見えたときの推定の平均) */
+  pos: Vec2;
+  firstSeen: number;
+  lastSeen: number;
+  seen: number;
+  /** 見えるはずの所に無かった (内容は残し、存在の見込みを 0 にする) */
+  gone: boolean;
+}
+
+/** 1 つの行動の予測と結果 (選んだ時点の理由と、実際の結果を分けて持つ) */
+export interface AfrRecord {
+  kind: AfKind;
+  key: string;
+  start: number;
+  /** 選んだ時点: 主な理由 (D の減り方の最も大きい項)、止まる・休むの区分、予測 */
+  reason: AfrTerm | 'none';
+  stop: AfrStop | null;
+  pred: { T: number; L: number; cells: number; recheck: number; eatP: number };
+  /** 結果 */
+  end?: AfrEnd;
+  real?: { T: number; L: number; cells: number; ate: boolean };
+}
+
+export interface AfrSummary {
+  selections: Record<AfKind, number>;
+  reasons: Record<AfrTerm | 'none', number>;
+  stops: Record<AfrStop, number>;
+  ends: Record<AfrEnd, number>;
+  /** 予測と結果 (区画: 補正前の予測の合計と実際の合計、距離) */
+  predCells: number;
+  realCells: number;
+  predDist: number;
+  realDist: number;
+  /** 終わった時点の補正の値 */
+  cellRatio: Record<AfKind, number>;
+  distRatio: Record<SpeedLevel, number>;
+  energyScale: number;
+  /** 新しく判断できるようになった区画、変化が分かった区画、見えるはずの所に無かった食べ物、見つけた食べ物、食べた数 */
+  determined: number;
+  structureChanges: number;
+  foodGone: number;
+  foodsFound: number;
+  ate: number;
+  /** 終わった時点の変わりやすさの推定 (1/秒) と、食べ物を見つける見込み・食べ物 1 個のエネルギーの見込み */
+  volatility: { structure: number; food: number };
+  foodFind: number;
+  foodGain: number;
+  /** 選んだ行動の見込みの所要時間の平均 (種類別、秒) */
+  meanT: Record<AfKind, number | null>;
+}
+
+const KINDS: AfKind[] = ['move', 'back', 'turn', 'stand', 'rest'];
+const TERMS: AfrTerm[] = ['cost', 'rest', 'info', 'eat', 'inst'];
+const KIND_TO_OPTION: Record<AfKind, OptionId> = { move: 'explore', back: 'explore', turn: 'scan', stand: 'scan', rest: 'rest' };
+const STRUCT: ReadonlySet<SpaceChannel> = new Set(['surface', 'ray', 'floor', 'passed', 'contact', 'stall']);
+
+interface State {
+  e: number;
+  f: number;
+  c: number;
+}
+
+interface Pending {
+  record: AfrRecord;
+  startPos: Vec2;
+  startCells: number;
+  path: number;
+  last: Vec2;
+}
+
+export class AfrBrain extends AfBrain {
+  /** 食べ物として知覚した物体の記憶 (存在。到達可能性は別に判断する) */
+  readonly foods = new Map<string, FoodBelief>();
+  /** 区画が判断できるようになったか (新しく分かったことを 1 回だけ数える) と、最後に確かめた時刻 */
+  private determined!: Uint8Array;
+  private confirmedAt!: Float64Array;
+  /** 変わりやすさの経験: 起きた回数と、再確認までの経過時間の合計 */
+  private readonly vol = { structure: { events: 0, time: 0 }, food: { events: 0, time: 0 } };
+  /** 予測の補正 (予測と結果の合計) */
+  private readonly calCells = Object.fromEntries(KINDS.map((k) => [k, { pred: 0, real: 0 }])) as Record<AfKind, { pred: number; real: number }>;
+  private readonly calDist = { slow: { pred: 0, real: 0 }, walk: { pred: 0, real: 0 }, run: { pred: 0, real: 0 } } as Record<SpeedLevel, { pred: number; real: number }>;
+  private readonly calEnergy = { pred: 0, real: 0 };
+  private readonly gainsSeen: number[] = [];
+  private foodsFound = 0;
+  private ateCount = 0;
+  private determinedCount = 0;
+  private structureChanges = 0;
+  private foodGone = 0;
+  /** この区間で新しく分かった量 (好奇心の充足に使う) */
+  private learnedPending = 0;
+  private dirty = new Set<number>();
+  /** 面があると記憶している区画を、最後に面が見えた後で視線が通り抜けた向きと時刻 */
+  private readonly passThrough = new Map<number, { angle: number; time: number }>();
+  private direct = new Set<number>();
+  private lastEnergy: number | null = null;
+  private prevPos: Vec2 | null = null;
+  private ateFlag = false;
+  private eventFlag: string | null = null;
+  private pending: Pending | null = null;
+  private failDetail: string | null = null;
+  /** 直近の行動の記録 (表示用) と、候補の afr の評価 */
+  readonly records: AfrRecord[] = [];
+  lastDetail = new Map<string, AfrDetail>();
+  private readonly sel = {
+    selections: Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<AfKind, number>,
+    reasons: { cost: 0, rest: 0, info: 0, eat: 0, inst: 0, none: 0 } as Record<AfrTerm | 'none', number>,
+    stops: { noReason: 0, noProspect: 0, outweighed: 0 } as Record<AfrStop, number>,
+    ends: Object.fromEntries(AFR_ENDS.map((k) => [k, 0])) as Record<AfrEnd, number>,
+    predCells: 0,
+    realCells: 0,
+    predDist: 0,
+    realDist: 0,
+    sumT: Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<AfKind, number>,
+  };
+
+  constructor(profile: SpeciesProfile, learner: QLearner, world: { width: number; depth: number }, energy01: number) {
+    super(profile, learner, world, energy01);
+    this.determined = new Uint8Array(this.space.size);
+    this.confirmedAt = new Float64Array(this.space.size).fill(-Infinity);
+    this.space.listener = (ch, i) => this.onEvidence(ch, i);
+  }
+
+  /** 証拠の「今もそのままである」見込みは、構造の変わりやすさの推定で決まる (内容は消さない。§2.2) */
+  protected override createSpace(world: { width: number; depth: number }, radius: number): SpaceBelief {
+    return new SpaceBelief(world.width, world.depth, radius, 0.5, (ch) => (STRUCT.has(ch) ? 1 / this.volatility('structure') : 60));
+  }
+
+  /** 変わりやすさ (1/秒): (事前の 1 回分 + 起きた回数) / (事前の時間 + 再確認までの経過時間の合計) */
+  volatility(kind: 'structure' | 'food'): number {
+    const pr = AFR.volatilityPrior[kind];
+    const v = this.vol?.[kind] ?? { events: 0, time: 0 };
+    return (pr.events + v.events) / (pr.time + v.time);
+  }
+
+  /** 判断できるようになった区画あたり、食べ物を見つける見込み (経験 + 生まれつきの見込み 1 回分) */
+  foodFindRate(): number {
+    return (AFR.foodFindPrior.found + this.foodsFound) / (AFR.foodFindPrior.cells + this.determinedCount);
+  }
+
+  /** 食べ物 1 個で得られるエネルギーの見込み (最大に対する割合) */
+  foodGain(): number {
+    return (AFR.foodGainPrior + this.gainsSeen.reduce((s, x) => s + x, 0)) / (1 + this.gainsSeen.length);
+  }
+
+  /** エネルギーの消費の補正 (内受容感覚: 実際の減り方 / 身体の記述から予測した減り方) */
+  energyScale(): number {
+    const pr = (this.profile.physiology.metabolism * AFR.calib.energySeconds) / this.profile.physiology.maxEnergy;
+    return (pr + this.calEnergy.real) / (pr + this.calEnergy.pred);
+  }
+
+  cellRatio(k: AfKind): number {
+    const c = this.calCells[k];
+    return (AFR.calib.cells + c.real) / (AFR.calib.cells + c.pred);
+  }
+
+  distRatio(l: SpeedLevel): number {
+    const c = this.calDist[l];
+    return (AFR.calib.meters + c.real) / (AFR.calib.meters + c.pred);
+  }
+
+  /** 食べ物が今もそこにある見込み */
+  existence(f: FoodBelief, time: number): number {
+    return f.gone ? 0 : Math.exp(-this.volatility('food') * (time - f.lastSeen));
+  }
+
+  afrSummary(): AfrSummary {
+    const s = this.sel;
+    const meanT = Object.fromEntries(KINDS.map((k) => [k, s.selections[k] ? s.sumT[k] / s.selections[k] : null])) as Record<AfKind, number | null>;
+    return {
+      selections: { ...s.selections },
+      reasons: { ...s.reasons },
+      stops: { ...s.stops },
+      ends: { ...s.ends },
+      predCells: s.predCells,
+      realCells: s.realCells,
+      predDist: s.predDist,
+      realDist: s.realDist,
+      cellRatio: Object.fromEntries(KINDS.map((k) => [k, this.cellRatio(k)])) as Record<AfKind, number>,
+      distRatio: { slow: this.distRatio('slow'), walk: this.distRatio('walk'), run: this.distRatio('run') },
+      energyScale: this.energyScale(),
+      determined: this.determinedCount,
+      structureChanges: this.structureChanges,
+      foodGone: this.foodGone,
+      foodsFound: this.foodsFound,
+      ate: this.ateCount,
+      volatility: { structure: this.volatility('structure'), food: this.volatility('food') },
+      foodFind: this.foodFindRate(),
+      foodGain: this.foodGain(),
+      meanT,
+    };
+  }
+
+  /** 内部状態のずれ (設定値からのずれ 0〜1) */
+  needs(s: State = { e: this.drives.energy, f: this.drives.fatigue, c: this.drives.curiosity }): { energy: number; fatigue: number; curiosity: number } {
+    return { energy: clamp01(1 - s.e), fatigue: clamp01(s.f), curiosity: clamp01(s.c) };
+  }
+
+  /** 全体のずれ D */
+  D(s: State): number {
+    const d = this.needs(s);
+    const w = AFR.w;
+    return Math.pow(w.energy * d.energy ** AFR.n + w.fatigue * d.fatigue ** AFR.n + w.curiosity * d.curiosity ** AFR.n, 1 / AFR.m);
+  }
+
+  // ---------- 内部状態・食べること ----------
+
+  /** 好奇心は「新しく分かったこと」でだけ満たされる (§4.2)。1 か所から足元が見える範囲を判断しきると満たされる量を 1 とする */
+  protected override driveInputOverride(): Partial<DriveInput> {
+    const x = this.learnedPending * this.perCell();
+    this.learnedPending = 0;
+    return { novelPlace: 0, scanning: false, informationSatisfied: x };
+  }
+
+  private perCell(): number {
+    const cs = this.space.cellSize;
+    return (AFR.curiosityScale * cs * cs) / (Math.PI * AFR.floorRange * AFR.floorRange);
+  }
+
+  /** 注意 (どこを見るか) には空腹と、記憶している食べ物を渡す (存在の見込みで重みを付ける) */
+  override attentionInput(p: Percept) {
+    const base = super.attentionInput(p);
+    const cues: { pos: Vec2; weight: number }[] = [];
+    for (const f of this.foods.values()) {
+      const e = this.existence(f, p.time);
+      if (e > 0.05) cues.push({ pos: f.pos, weight: e });
+    }
+    return { ...base, hunger: this.drives.hunger, foodCues: cues };
+  }
+
+  override onAte(pos: Vec2, foodId: string, time: number): void {
+    super.onAte(pos, foodId, time);
+    // 自分が食べたことによる消失は「変わった」には数えない
+    this.foods.delete(foodId);
+    this.ateCount++;
+    this.ateFlag = true;
+  }
+
+  // ---------- 知覚と記憶 ----------
+
+  private onEvidence(ch: SpaceChannel, i: number): void {
+    if (ch === 'ray') return;
+    this.dirty.add(i);
+    if (ch === 'floor' || ch === 'surface') this.direct.add(i);
+  }
+
+  /** 記憶と知覚を比べ (再確認)、判断できるようになった区画を数える */
+  private perceive(p: Percept): void {
+    const t = p.time;
+    const sb = this.space;
+    const eye = this.profile.senses.eyeHeight;
+    // 見通せない面があると記憶している区画を、視線が通り抜けた。区画 (0.5m) の一部にだけ面がある場合 (柱の端など) と区別するため、
+    // 最後に面が見えてから 1 秒以上、30° 以上違う 2 つの向きから区画の中心近くを通り抜けたときだけ「変わった」とする
+    if (p.surfaces) {
+      for (const r of p.surfaces.rays) {
+        const a = p.heading + r.bearing;
+        const end = r.distance - 2 * sb.cellSize;
+        let last = -1;
+        for (let d = sb.cellSize * 0.5; d < end; d += sb.cellSize * 0.5) {
+          const q = { x: p.pos.x + Math.cos(a) * d, z: p.pos.z + Math.sin(a) * d };
+          const i = sb.cellOf(q);
+          if (i < 0 || i === last) continue;
+          last = i;
+          if (sb.surfaceHeight[i] < eye || sb.evidence('surface', i, t) < AFR.changeEvidence) continue;
+          const c = sb.cellCenter(i);
+          if (Math.abs((c.x - p.pos.x) * Math.sin(a) - (c.z - p.pos.z) * Math.cos(a)) > 0.15) continue;
+          const hit = sb.lastTime('surface', i);
+          const prev = this.passThrough.get(i);
+          if (!prev || prev.time <= hit) {
+            this.passThrough.set(i, { angle: a, time: t });
+            continue;
+          }
+          if (t - hit < 1 || Math.abs(wrapAngle(a - prev.angle)) < Math.PI / 6) continue;
+          this.passThrough.delete(i);
+          sb.revise('surface', i, t, 0.2);
+          this.structureChanges++;
+          this.vol.structure.events++;
+          this.learnedPending++;
+          this.pendingLearn(1);
+          this.eventFlag = '見通せないと記憶していた所が見通せた';
+          for (const j of sb.cellsWithin(c, this.profile.body.radius + 0.75)) this.dirty.add(j);
+        }
+      }
+    }
+    sb.observe(p);
+    // 判断できるようになった区画 (新しく分かったこと) と、構造の再確認の経過時間
+    const cap = this.caps.walk;
+    for (const i of this.direct) {
+      for (const j of sb.cellsWithin(sb.cellCenter(i), cap.radius + 0.75)) this.dirty.add(j);
+      if (this.determined[i] && this.confirmedAt[i] > -Infinity) this.vol.structure.time += t - this.confirmedAt[i];
+      this.confirmedAt[i] = t;
+    }
+    for (const i of this.dirty) {
+      if (this.determined[i]) continue;
+      if (assessCell(sb, i, t, cap).passability !== 'unknown') {
+        this.determined[i] = 1;
+        if (this.confirmedAt[i] === -Infinity) this.confirmedAt[i] = t;
+        this.determinedCount++;
+        this.learnedPending++;
+        this.pendingLearn(1);
+      }
+    }
+    this.dirty.clear();
+    this.direct.clear();
+
+    // 食べ物の記憶: 見えたもの、見えるはずの所に無かったもの
+    const seen = new Set<string>();
+    for (const o of p.visible) {
+      if (o.kind !== 'food') continue;
+      seen.add(o.id);
+      const f = this.foods.get(o.id);
+      if (!f) {
+        this.foods.set(o.id, { id: o.id, pos: { ...o.pos }, firstSeen: t, lastSeen: t, seen: 1, gone: false });
+        this.foodsFound++;
+        this.eventFlag = '食べ物が見えた';
+        continue;
+      }
+      this.vol.food.time += t - f.lastSeen;
+      const k = Math.min(f.seen, 10);
+      f.pos = { x: (f.pos.x * k + o.pos.x) / (k + 1), z: (f.pos.z * k + o.pos.z) / (k + 1) };
+      f.seen++;
+      f.lastSeen = t;
+      if (f.gone) {
+        f.gone = false;
+        this.eventFlag = '無いと思った食べ物が見えた';
+      }
+    }
+    for (const f of this.foods.values()) {
+      if (f.gone || seen.has(f.id) || !this.shouldSee(f.pos, p)) continue;
+      f.gone = true;
+      this.foodGone++;
+      this.vol.food.events++;
+      this.vol.food.time += t - f.lastSeen;
+      this.learnedPending++;
+      this.pendingLearn(1);
+      this.eventFlag = '見えるはずの所に食べ物が無かった';
+    }
+  }
+
+  private pendingLearn(n: number): void {
+    if (this.pending) this.pending.record.real = { ...(this.pending.record.real ?? { T: 0, L: 0, cells: 0, ate: false }), cells: (this.pending.record.real?.cells ?? 0) + n };
+  }
+
+  /**
+   * 自分の知覚の性質から、その位置の地面が今見えているはずか (視野の端と遠くは余裕を取る)。
+   * 視線の間に面の証拠が 1 つでもあれば、見えるかどうか分からないので「見えるはず」としない。
+   */
+  private shouldSee(q: Vec2, p: Percept): boolean {
+    const s = this.profile.senses;
+    const dx = q.x - p.pos.x;
+    const dz = q.z - p.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d > s.visionRange - 1 || d < 0.3) return false;
+    const gaze = p.heading + (p.head ?? 0);
+    if (Math.abs(wrapAngle(Math.atan2(dz, dx) - gaze)) > (s.fovDeg / 2 - 10) * (Math.PI / 180)) return false;
+    const sb = this.space;
+    for (let u = 0.25; u < d - 0.25; u += 0.25) {
+      const i = sb.cellOf({ x: p.pos.x + (dx * u) / d, z: p.pos.z + (dz * u) / d });
+      if (i < 0 || sb.evidence('surface', i, p.time) > 0.05) return false;
+    }
+    return true;
+  }
+
+  // ---------- 判断 ----------
+
+  override decide(p: Percept, ctx: BrainContext): MotorCommand {
+    this.lastPercept = p;
+    this.calibrateEnergy(p);
+    this.updateDrives(p);
+    this.memory.observe(p, () => false);
+    this.perceive(p);
+
+    const cur = this.afAction;
+    if (cur) this.stats.time[cur.kind] += p.dt;
+    if (this.pending && this.prevPos) {
+      this.pending.path += Math.hypot(p.pos.x - this.pending.last.x, p.pos.z - this.pending.last.z);
+      this.pending.last = p.pos;
+    }
+    if (cur && (cur.kind === 'move' || cur.kind === 'back') && Math.abs(cur.speed) >= 0.3 && Math.abs(p.speed ?? 0) < 0.1 && p.time - cur.start > 0.6) this.stallFor += p.dt;
+    else this.stallFor = 0;
+
+    if (!cur) this.chooseAfr(p, ctx.rng, null, null);
+    else {
+      const end = this.ended(cur, p);
+      if (end) this.chooseAfr(p, ctx.rng, cur, end);
+      else if (this.eventFlag || p.time + 1e-9 >= this.nextEval) this.reevaluateAfr(p, ctx.rng, cur);
+    }
+    this.eventFlag = null;
+    this.ateFlag = false;
+    this.prevPos = p.pos;
+    return this.motor(this.afAction!, p);
+  }
+
+  /** 内受容感覚で、エネルギーの実際の減り方を身体の記述からの予測と比べる (食べたステップは除く) */
+  private calibrateEnergy(p: Percept): void {
+    const ph = this.profile.physiology;
+    if (this.lastEnergy !== null && this.prevPos) {
+      const moved = Math.hypot(p.pos.x - this.prevPos.x, p.pos.z - this.prevPos.z);
+      const resting = this.current?.id === 'rest';
+      const pred = (ph.metabolism * p.dt * (resting ? 0.5 : 1) + ph.moveCost * moved * (this.lastGait === 'run' ? 1.6 : 1)) / ph.maxEnergy;
+      const real = this.lastEnergy - p.energy01;
+      if (this.ateFlag || real < -1e-9) {
+        // 食べた: 増えた量 + そのステップの消費の見込み = 食べ物 1 個で得たエネルギー
+        if (this.ateFlag) this.gainsSeen.push(Math.max(0, -real + pred * this.energyScale()));
+      } else if (p.energy01 > 0) {
+        this.calEnergy.pred += pred;
+        this.calEnergy.real += real;
+      }
+    }
+    this.lastEnergy = p.energy01;
+  }
+
+  /** 今の行動が終わったか (知覚の条件だけ。§3) */
+  private ended(cur: AfAction, p: Percept): AfrEnd | null {
+    if (this.ateFlag) return 'ate';
+    const fail = this.infeasible(cur, p);
+    if (fail === 'finished') return 'completed';
+    if (fail) {
+      this.failDetail = fail;
+      return 'infeasible';
+    }
+    const pd = this.pending;
+    if (!pd) return null;
+    const el = p.time - cur.start;
+    if (cur.kind === 'move' || cur.kind === 'back') {
+      const motion = cur.kind === 'back' ? wrapAngle(p.heading + Math.PI) : cur.direction;
+      const pr = this.probe(motion, p.pos, p.time, cur.speedLevel === 'run' ? 'run' : 'walk');
+      if (pr.knownFree - stopDistance(Math.abs(cur.speed), this.profile.body.accel) < AFR.minMove) return 'edge';
+      if (pd.path >= pd.record.pred.L - 1e-6) return 'completed';
+      return null;
+    }
+    if ((cur.kind === 'stand' || cur.kind === 'rest') && el >= pd.record.pred.T) return 'completed';
+    return null;
+  }
+
+  private reevaluateAfr(p: Percept, rng: Rng, cur: AfAction): void {
+    const event = this.eventFlag;
+    this.nextEval = p.time + AFR.evaluateEvery;
+    const cands = this.evaluateAfr(p);
+    let me = cands.find((c) => c.key === cur.key);
+    if (!me) return;
+    // 同じ速さの隣の向きが良ければ、向きを調整する (行動の変更ではない)
+    if (cur.kind === 'move') {
+      const k = Number(cur.key.slice(1, -1));
+      const n = 16;
+      const lv = cur.key.slice(-1);
+      for (const kk of [(k + 1) % n, (k + n - 1) % n]) {
+        const nb = cands.find((c) => c.key === `m${kk}${lv}`);
+        if (nb && nb.value > me.value) me = nb;
+      }
+      if (me.key !== cur.key) {
+        cur.key = me.key;
+        cur.direction = me.direction;
+        this.stats.adjustments++;
+      }
+    }
+    const feasible = cands.filter((c) => c.feasibility > 0);
+    const { scale } = range(feasible);
+    const best = feasible.reduce((a, c) => (c.value > a.value ? c : a));
+    if (best.key !== me.key && best.value > me.value + AFR.switchMargin * scale) this.selectAfr(p, rng, cur, event ? 'event' : 'better', cands);
+  }
+
+  private chooseAfr(p: Percept, rng: Rng, cur: AfAction | null, end: AfrEnd | null): void {
+    this.nextEval = p.time + AFR.evaluateEvery;
+    const cands = this.evaluateAfr(p);
+    this.selectAfr(p, rng, cur, end, cands);
+  }
+
+  private selectAfr(p: Percept, rng: Rng, cur: AfAction | null, end: AfrEnd | null, cands: AfCandidate[]): void {
+    // 終わった行動の結果を記録し、予測を補正する
+    if (cur && this.pending) this.closeRecord(p, end ?? 'better');
+    // 変えるとき (他の候補が上回った) は今の行動以外から、終わったときはすべてから選ぶ (選び直した結果が同じ種類でもよい)
+    // 確かに通れる範囲が足りない移動 (実現可能性 0) は、候補として評価・表示するが、成り立つ運動ではないので選ばない (§11.3)
+    const feasible = cands.filter((c) => c.feasibility > 0);
+    const pool = end === 'better' || end === 'event' ? feasible.filter((c) => !cur || c.key !== cur.key) : feasible;
+    const { max, scale } = range(pool);
+    let sum = 0;
+    for (const c of pool) sum += c.prob = Math.exp((c.value - max) / (AFR.temperature * scale));
+    for (const c of pool) c.prob /= sum;
+    let r = rng.next();
+    let chosen = pool[pool.length - 1];
+    for (const c of pool) {
+      r -= c.prob;
+      if (r <= 0) {
+        chosen = c;
+        break;
+      }
+    }
+    const reason: AfChangeReason = !cur ? 'start' : end === 'better' || end === 'event' ? 'better' : end === 'infeasible' ? 'infeasible' : 'finished';
+    this.stats.changes[reason]++;
+    this.lastChange = reason;
+    this.lastCandidates = [...cands].sort((a, b) => b.value - a.value);
+    this.lastAf = {
+      time: p.time,
+      reason,
+      from: cur ? cur.key : null,
+      chosen,
+      candidates: this.lastCandidates,
+      detail: end ? AFR_END_LABELS[end] + (end === 'infeasible' && this.failDetail ? ` (${this.failDetail})` : '') : undefined,
+    };
+    this.optionCounts[KIND_TO_OPTION[chosen.kind]]++;
+    const det = this.lastDetail.get(chosen.key)!;
+    const record: AfrRecord = {
+      kind: chosen.kind,
+      key: chosen.key,
+      start: p.time,
+      reason: mainReason(det),
+      stop: chosen.kind === 'stand' || chosen.kind === 'rest' ? this.stopReason(cands) : null,
+      pred: { T: det.T, L: det.L, cells: det.cells, recheck: det.recheck, eatP: det.eat?.p ?? 0 },
+    };
+    this.sel.selections[chosen.kind]++;
+    this.sel.reasons[record.reason]++;
+    this.sel.sumT[chosen.kind] += det.T;
+    if (record.stop) this.sel.stops[record.stop]++;
+    this.records.push(record);
+    if (this.records.length > 40) this.records.shift();
+    this.pending = { record, startPos: p.pos, startCells: 0, path: 0, last: p.pos };
+    this.current = {
+      id: KIND_TO_OPTION[chosen.kind],
+      start: p.time,
+      target: null,
+      targetId: null,
+      scanDir: 1,
+      motive: record.reason === 'rest' ? 'fatigue' : record.reason === 'eat' || record.reason === 'inst' ? 'hunger' : record.reason === 'info' ? 'curiosity' : 'base',
+      kind: chosen.kind,
+      key: chosen.key,
+      direction: chosen.direction,
+      speedLevel: chosen.speedLevel,
+      speed: chosen.speed,
+      turnTo: chosen.kind === 'turn' ? chosen.direction : null,
+    } as AfAction;
+    this.stallFor = 0;
+  }
+
+  /** 止まる・休むを選んだ理由の区分 (選んだ時点の判断。§4.3)。観察用で、判断には使わない */
+  private stopReason(cands: AfCandidate[]): AfrStop {
+    let gross = 0;
+    for (const c of cands) {
+      if (c.kind !== 'move' && c.kind !== 'back') continue;
+      const d = this.lastDetail.get(c.key);
+      if (d) gross = Math.max(gross, d.gains.info + d.gains.eat + d.gains.inst);
+    }
+    if (gross > 1e-9) return 'outweighed';
+    const n = this.needs();
+    return n.curiosity >= AFR.needObserve || n.energy >= AFR.needObserve ? 'noProspect' : 'noReason';
+  }
+
+  /** 行動の結果を記録し、予測 (分かる量・進める距離) を補正する。補正するのは予測だけで、行動の価値は学習しない */
+  private closeRecord(p: Percept, end: AfrEnd): void {
+    const pd = this.pending!;
+    const r = pd.record;
+    const T = p.time - r.start;
+    const cells = r.real?.cells ?? 0;
+    r.end = end;
+    r.real = { T, L: pd.path, cells, ate: end === 'ate' };
+    // 途中で変えた行動は、見込みの時間のうち経過した割合だけ予測を数える
+    const frac = r.pred.T > 0 ? Math.min(1, T / r.pred.T) : 1;
+    const predCells = (r.pred.cells + r.pred.recheck) * frac;
+    this.calCells[r.kind].pred += predCells;
+    this.calCells[r.kind].real += cells;
+    this.sel.predCells += predCells;
+    this.sel.realCells += cells;
+    if (r.kind === 'move') {
+      const lv = r.key.slice(-1) === 'r' ? 'run' : r.key.slice(-1) === 's' ? 'slow' : 'walk';
+      const pl = r.pred.L * frac;
+      this.calDist[lv].pred += pl;
+      this.calDist[lv].real += pd.path;
+      this.sel.predDist += pl;
+      this.sel.realDist += pd.path;
+    }
+    this.sel.ends[end]++;
+    this.pending = null;
+  }
+
+  /** すべての候補を評価する (候補は身体的な可能性だけで作る) */
+  private evaluateAfr(p: Percept): AfCandidate[] {
+    const t = p.time;
+    const b = this.profile.body;
+    const s = this.profile.senses;
+    const ph = this.profile.physiology;
+    const dr = this.profile.drives;
+    const sb = this.space;
+    const kE = this.energyScale();
+    const G = this.foodGain();
+    const now: State = { e: this.drives.energy, f: this.drives.fatigue, c: this.drives.curiosity };
+    const cache = new Map<number, CellAssessment>();
+    const A = (i: number) => {
+      let a = cache.get(i);
+      if (!a) cache.set(i, (a = assessCell(sb, i, t, this.caps.walk)));
+      return a;
+    };
+    const vS = this.volatility('structure');
+    const own = sb.cellOf(p.pos);
+    const half = Math.min(Math.PI, b.headRange + (s.fovDeg * Math.PI) / 360);
+    const views = new Map<string, { cells: Set<number>; recheck: Map<number, number> }>();
+    /** その位置・向きから見て、判断できるようになると見込む区画 (証拠の連なりだけで数える。§11.4) と、変わっていたと分かる見込み */
+    const view = (pos: Vec2, facing: number, outsideOf?: number) => {
+      const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)}`;
+      let v = views.get(key);
+      if (v) return v;
+      v = { cells: new Set(), recheck: new Map() };
+      const n = AFR.viewRays;
+      const dTheta = (2 * half) / n;
+      for (let r = 0; r < n; r++) {
+        const ang = facing - half + (r + 0.5) * dTheta;
+        if (outsideOf !== undefined && Math.abs(wrapAngle(ang - outsideOf)) <= half) continue;
+        const ux = Math.cos(ang);
+        const uz = Math.sin(ang);
+        let last = -1;
+        for (let d = 0.25; d <= AFR.floorRange; d += 0.25) {
+          const i = sb.cellOf({ x: pos.x + ux * d, z: pos.z + uz * d });
+          if (i < 0) break;
+          if (i === last || i === own) continue;
+          last = i;
+          const tall = sb.surfaceHeight[i] >= s.eyeHeight && sb.evidence('surface', i, t) >= 0.3;
+          if (!this.determined[i] && A(i).passability === 'unknown') {
+            v.cells.add(i);
+            // 見通せるか分からない未知の区画の先は数えない (視線が通った証拠があれば先へ)
+            if (sb.evidence('ray', i, t) < 0.05) break;
+          } else if (this.confirmedAt[i] > -Infinity) {
+            v.recheck.set(i, 1 - Math.exp(-vS * (t - this.confirmedAt[i])));
+          }
+          if (tall) break;
+        }
+      }
+      views.set(key, v);
+      return v;
+    };
+
+    const foods = [...this.foods.values()].map((f) => ({ f, p: this.existence(f, t) })).filter((x) => x.p > 0.02);
+    const reachTot = b.radius + AFR.eatReach;
+    /** 点 a から点 c へ、信念で確かに通れる区画だけを通る直線で行けるか */
+    const straightKnown = (a: Vec2, c: Vec2, upTo: number) => {
+      const dx = c.x - a.x;
+      const dz = c.z - a.z;
+      const d = Math.hypot(dx, dz);
+      const self = sb.cellOf(a);
+      for (let u = 0.25; u <= Math.min(d, upTo); u += 0.25) {
+        const i = sb.cellOf({ x: a.x + (dx * u) / d, z: a.z + (dz * u) / d });
+        if (i < 0) return false;
+        if (i === self) continue;
+        const pa = A(i).passability;
+        if (pa === 'blocked' || pa === 'unknown') return false;
+      }
+      return true;
+    };
+
+    /** 行動の見込みの内部状態から、何もしなかった場合との差 (内訳つき) を求める */
+    const outcome = (o: {
+      T: number;
+      Tmove: number;
+      dist: number;
+      run: boolean;
+      rest: boolean;
+      learn: number;
+      eatP: number;
+      eatT: number;
+      inst: number;
+    }): { gains: Record<AfrTerm, number>; total: number } => {
+      const T = Math.max(o.T, 1e-3);
+      const rise = dr.curiosityRise * T;
+      const base: State = { e: now.e - (kE * ph.metabolism * T) / ph.maxEnergy, f: Math.min(1, now.f + dr.fatigueAwake * T), c: Math.min(1, now.c + rise) };
+      // 1. 身体の負担 (移動のエネルギーと疲労)
+      const moveE = (kE * ph.moveCost * o.dist * (o.run ? 1.6 : 1)) / ph.maxEnergy;
+      const s1: State = { ...base, e: base.e - moveE, f: Math.min(1, base.f + dr.fatiguePerMeter * o.dist * (o.run ? dr.fatigueRunMul : 1)) };
+      // 2. 休息 (疲労の回復と、休息中の代謝の軽さ)
+      const s2: State = o.rest ? { ...s1, e: s1.e + (0.5 * kE * ph.metabolism * T) / ph.maxEnergy, f: Math.max(0, now.f - dr.fatigueRecovery * T) } : s1;
+      // 3. 新しく分かること (好奇心)
+      const s3: State = { ...s2, c: clamp01(s2.c - o.learn * this.perCell()) };
+      // 4. 食べる見込み (存在の見込みで重みを付けた期待値)
+      const Db = this.D(base);
+      const D1 = this.D(s1);
+      const D2 = this.D(s2);
+      const D3 = this.D(s3);
+      const D4 = o.eatP > 0 ? o.eatP * this.D({ ...s3, e: Math.min(1, s3.e + G) }) + (1 - o.eatP) * D3 : D3;
+      const gains = { cost: Db - D1, rest: D1 - D2, info: D2 - D3, eat: D3 - D4, inst: o.inst };
+      const total = gains.cost + gains.rest + gains.info + gains.eat + gains.inst;
+      return { gains, total };
+    };
+    const stakeNow = this.D(now) - this.D({ ...now, e: Math.min(1, now.e + G) });
+    const lambda = this.foodFindRate();
+
+    type Raw = {
+      c: Omit<AfCandidate, 'value' | 'prob' | 'terms' | 'infoNovel' | 'infoKnown'>;
+      T: number;
+      dist: number;
+      run: boolean;
+      rest: boolean;
+      cells: Set<number>;
+      recheck: number;
+      eat: AfrDetail['eat'];
+      eatT: number;
+    };
+    const raws: Raw[] = [];
+    const viewOf = (pts: { pos: Vec2; facing: number }[], outsideOf?: number) => {
+      const cells = new Set<number>();
+      const rc = new Map<number, number>();
+      for (const q of pts) {
+        const v = view(q.pos, q.facing, outsideOf);
+        for (const i of v.cells) cells.add(i);
+        for (const [i, x] of v.recheck) rc.set(i, x);
+      }
+      let recheck = 0;
+      for (const x of rc.values()) recheck += x;
+      return { cells, recheck };
+    };
+    const sweep = (4 * b.headRange) / b.headTurnRate;
+    const here = viewOf([{ pos: p.pos, facing: p.heading }]);
+    const still = { speedLevel: null, speed: 0, knownFree: 0, blockedAt: Infinity, reach: 0, feasibility: 1 };
+    raws.push({ c: { key: 'stand', kind: 'stand', direction: p.heading, ...still }, T: sweep, dist: 0, run: false, rest: false, ...here, eat: null, eatT: 0 });
+    // 休む: 知覚と注意は休息中も働く (止まって見ると同じ見込み)。終わりは疲労が回復するまで
+    raws.push({
+      c: { key: 'rest', kind: 'rest', direction: p.heading, ...still },
+      T: Math.max(sweep, now.f / dr.fatigueRecovery),
+      dist: 0,
+      run: false,
+      rest: true,
+      ...here,
+      eat: null,
+      eatT: 0,
+    });
+    for (const side of [1, -1]) {
+      const to = wrapAngle(p.heading + side * (Math.PI / 2));
+      raws.push({
+        c: { key: side > 0 ? 'turn+' : 'turn-', kind: 'turn', direction: to, ...still },
+        T: Math.PI / 2 / b.turnRate + sweep,
+        dist: 0,
+        run: false,
+        rest: false,
+        ...viewOf([{ pos: p.pos, facing: to }], p.heading),
+        eat: null,
+        eatT: 0,
+      });
+    }
+    const speeds: [SpeedLevel, number][] = [
+      ['slow', b.walkSpeed * 0.5],
+      ['walk', b.walkSpeed],
+      ['run', b.runSpeed],
+    ];
+    const moves: { level: SpeedLevel | null; speed: number; dir: number; motion: number; kind: AfKind; key: string }[] = [];
+    for (let k = 0; k < 16; k++) {
+      const dir = wrapAngle((2 * Math.PI * k) / 16);
+      for (const [level, speed] of speeds) moves.push({ level, speed, dir, motion: dir, kind: 'move', key: `m${k}${level[0]}` });
+    }
+    moves.push({ level: null, speed: -b.backSpeed, dir: p.heading, motion: wrapAngle(p.heading + Math.PI), kind: 'back', key: 'back' });
+    const probes = new Map<string, ReturnType<AfrBrain['probe']>>();
+    for (const m of moves) {
+      const mode = m.level === 'run' ? 'run' : 'walk';
+      const pk = `${m.motion.toFixed(4)}${mode}`;
+      let pr = probes.get(pk);
+      if (!pr) probes.set(pk, (pr = this.probe(m.motion, p.pos, t, mode, cache)));
+      const v = Math.abs(m.speed);
+      const Lk = Math.max(0, pr.knownFree - stopDistance(v, b.accel));
+      const ok = Lk >= AFR.minMove;
+      const L = ok ? Math.min(Lk, Lk * this.distRatio(m.level ?? 'slow')) : 0;
+      const ux = Math.cos(m.motion);
+      const uz = Math.sin(m.motion);
+      const facing = m.kind === 'back' ? p.heading : m.dir;
+      const pts: { pos: Vec2; facing: number }[] = [];
+      if (ok) {
+        for (let u = AFR.viewpointSpacing; u < L; u += AFR.viewpointSpacing) pts.push({ pos: { x: p.pos.x + ux * u, z: p.pos.z + uz * u }, facing });
+        pts.push({ pos: { x: p.pos.x + ux * L, z: p.pos.z + uz * L }, facing });
+      }
+      const vw = ok ? viewOf(pts) : { cells: new Set<number>(), recheck: 0 };
+      const T = ok ? L / v + v / b.accel : AFR.evaluateEvery;
+      // 食べる見込み: この運動の道筋で口が届く食べ物、または終えた位置から確かに通れる直線で届く食べ物 (行動の 1 つ先まで。§11.2)
+      let eat: AfrDetail['eat'] = null;
+      let eatT = 0;
+      let dist = L;
+      let total = T;
+      if (ok) {
+        let best = -Infinity;
+        for (const { f, p: pe } of foods) {
+          const rx = f.pos.x - p.pos.x;
+          const rz = f.pos.z - p.pos.z;
+          const along = rx * ux + rz * uz;
+          const lat = Math.abs(rx * uz - rz * ux);
+          if (along >= 0 && lat <= reachTot && along - Math.sqrt(reachTot * reachTot - lat * lat) <= L) {
+            const se = Math.max(0, along - Math.sqrt(reachTot * reachTot - lat * lat));
+            const score = pe / (se / v + 1e-3);
+            if (score > best) {
+              best = score;
+              eat = { id: f.id, p: pe, via: 'path' };
+              eatT = se / v;
+              dist = se;
+              total = se / v + v / b.accel;
+            }
+            continue;
+          }
+          const E = { x: p.pos.x + ux * L, z: p.pos.z + uz * L };
+          const d2 = Math.hypot(f.pos.x - E.x, f.pos.z - E.z);
+          const run2 = Math.max(0, d2 - reachTot);
+          if (!straightKnown(E, f.pos, run2)) continue;
+          const T2 = run2 / b.walkSpeed + b.walkSpeed / b.accel;
+          const score = pe / (T + T2);
+          if (score > best) {
+            best = score;
+            eat = { id: f.id, p: pe, via: 'next' };
+            eatT = T + T2;
+            dist = L + run2;
+            total = T + T2;
+          }
+        }
+      }
+      raws.push({
+        c: { key: m.key, kind: m.kind, direction: m.dir, speedLevel: m.level, speed: m.speed, knownFree: pr.knownFree, blockedAt: pr.blockedAt, reach: L, feasibility: ok ? 1 : 0 },
+        T: total,
+        dist,
+        run: m.level === 'run',
+        rest: false,
+        cells: vw.cells,
+        recheck: vw.recheck,
+        eat,
+        eatT,
+      });
+    }
+
+    // 食べる見込みが付かない (届くか分からない) 食べ物: 届くかを確かめる情報に、食べたときの改善の大きさで価値を付ける (確率にしない。§11.4 の 4)
+    const reachable = new Set(raws.filter((r) => r.eat).map((r) => r.eat!.id));
+    const pendingFoods = foods.filter((x) => !reachable.has(x.f.id) && !straightKnown(p.pos, x.f.pos, Math.max(0, Math.hypot(x.f.pos.x - p.pos.x, x.f.pos.z - p.pos.z) - reachTot)));
+    const relevant = pendingFoods.map(({ f, p: pe }) => {
+      const U = new Set<number>();
+      const dx = f.pos.x - p.pos.x;
+      const dz = f.pos.z - p.pos.z;
+      const d = Math.hypot(dx, dz);
+      for (let u = 0; u <= d; u += 0.5) for (const i of sb.cellsWithin({ x: p.pos.x + (dx * u) / d, z: p.pos.z + (dz * u) / d }, AFR.corridor)) if (!this.determined[i]) U.add(i);
+      for (const i of sb.cellsWithin(f.pos, AFR.foodSurround)) if (!this.determined[i]) U.add(i);
+      return { U, stake: pe * stakeNow };
+    });
+
+    const out: AfCandidate[] = [];
+    this.lastDetail = new Map();
+    for (const r of raws) {
+      const ratio = this.cellRatio(r.c.kind);
+      const expected = ratio * (r.cells.size + r.recheck);
+      let inst = 0;
+      for (const x of relevant) {
+        if (x.U.size === 0) continue;
+        let hit = 0;
+        for (const i of r.cells) if (x.U.has(i)) hit++;
+        inst = Math.max(inst, x.stake * Math.min(1, (ratio * hit) / x.U.size));
+      }
+      // 見たことのない所で食べ物が見つかる見込み (経験から推定。§11.4 の 1)
+      inst += Math.min(1, lambda * ratio * r.cells.size) * stakeNow;
+      const o = outcome({ T: r.T, Tmove: r.T, dist: r.dist, run: r.run, rest: r.rest, learn: expected, eatP: r.eat?.p ?? 0, eatT: r.eatT, inst });
+      const value = AFR.valueBasis === 'rate' ? o.total / Math.max(r.T, 1e-3) : o.total;
+      const detail: AfrDetail = { T: r.T, L: r.c.kind === 'move' || r.c.kind === 'back' ? r.dist : 0, cells: r.cells.size, recheck: r.recheck, expected, gains: o.gains, total: o.total, eat: r.eat };
+      this.lastDetail.set(r.c.key, detail);
+      out.push({
+        ...r.c,
+        infoNovel: r.cells.size,
+        infoKnown: r.recheck,
+        terms: { info: 0, effort: 0, rest: 0, turn: 0, risk: 0, continuity: 0 },
+        value,
+        prob: 0,
+        afr: detail,
+      });
+    }
+    this.stats.evaluations++;
+    this.lastCandidates = [...out].sort((a, c) => c.value - a.value);
+    return out;
+  }
+}
+
+function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+function range(c: AfCandidate[]): { max: number; scale: number } {
+  let max = -Infinity;
+  let min = Infinity;
+  for (const x of c) {
+    max = Math.max(max, x.value);
+    min = Math.min(min, x.value);
+  }
+  return { max, scale: Math.max(max - min, 1e-12) };
+}
+
+/** 選んだ理由: D の減り方の最も大きい項 (正の項が無ければ none) */
+function mainReason(d: AfrDetail): AfrTerm | 'none' {
+  let best: AfrTerm | 'none' = 'none';
+  let v = 1e-12;
+  for (const k of TERMS) {
+    if (k === 'cost') continue;
+    if (d.gains[k] > v) {
+      v = d.gains[k];
+      best = k;
+    }
+  }
+  return best;
+}

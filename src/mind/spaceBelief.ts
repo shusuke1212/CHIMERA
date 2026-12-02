@@ -62,6 +62,11 @@ export class SpaceBelief {
     /** 体の半径 (自分の身体の大きさ。身体能力の記述から) */
     private readonly radius: number,
     readonly cellSize = 0.5,
+    /**
+     * (afr) 証拠が「今もそのままである」見込みの時定数 (秒)。省略時は上の TAU (C2a と同じ)。
+     * 読むたびに呼ぶので、経験で変わる値を返してよい。記録した証拠の強さ自体は消さない
+     */
+    private readonly tauOf?: (ch: SpaceChannel) => number,
   ) {
     this.cols = Math.ceil(width / cellSize);
     this.rows = Math.ceil(depth / cellSize);
@@ -95,7 +100,7 @@ export class SpaceBelief {
   evidence(ch: SpaceChannel, i: number, time: number): number {
     const t = this.at[ch][i];
     if (t === -Infinity) return 0;
-    return this.ev[ch][i] * Math.exp(-(time - t) / TAU[ch]);
+    return this.ev[ch][i] * Math.exp(-(time - t) / (this.tauOf ? this.tauOf(ch) : TAU[ch]));
   }
 
   /** この区画に、どれかの証拠が一度でも付いたか (評価を省くため) */
@@ -115,8 +120,17 @@ export class SpaceBelief {
     return this.at[ch][i];
   }
 
+  /** (afr) 証拠が加わるたびに呼ぶ (再確認と、判断できるようになった区画の記録に使う)。既存のモデルでは使わない */
+  listener: ((ch: SpaceChannel, i: number, time: number) => void) | null = null;
+
+  /** (afr) 知覚と記憶が食い違ったときに、その証拠を弱める */
+  revise(ch: SpaceChannel, i: number, time: number, factor: number): void {
+    this.weaken(ch, i, time, factor);
+  }
+
   private add(ch: SpaceChannel, i: number, time: number, gain = GAIN[ch]): void {
     if (i < 0) return;
+    this.listener?.(ch, i, time);
     if (!this.touched(i)) this.touchedCount++;
     const cur = this.evidence(ch, i, time);
     this.ev[ch][i] = 1 - (1 - cur) * (1 - gain);
