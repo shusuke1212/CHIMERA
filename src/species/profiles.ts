@@ -17,6 +17,11 @@ export interface BodyParams {
    * 身体能力の記述として持つだけで、身体の動き (src/body/) は使わない。空間の評価が「自分には越えられるか」を判断するのに使う
    */
   stepHeight: number;
+  /**
+   * (AF-1) 後退の速さ (m/s)。move の命令で負の速さを出したときの上限。既存の命令 (goto など) は後退しないので使わない。
+   * 値は身体能力の記述としての仮置き (歩く速さの約 0.4 倍)。種の行動を調整するための値ではない
+   */
+  backSpeed: number;
 }
 
 export interface SenseParams {
@@ -90,7 +95,7 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
     species: 'monkey',
     label: 'サル型',
     // 頭部 (B1): ±110°、体の旋回の 2 倍の速さ (仮置き)
-    body: { radius: 0.35, walkSpeed: 1.6, runSpeed: 3.2, turnRate: 3.5, accel: 6, headRange: (110 * Math.PI) / 180, headTurnRate: 7.0, stepHeight: 0 },
+    body: { radius: 0.35, walkSpeed: 1.6, runSpeed: 3.2, turnRate: 3.5, accel: 6, headRange: (110 * Math.PI) / 180, headTurnRate: 7.0, stepHeight: 0, backSpeed: 0.65 },
     senses: { visionRange: 12, fovDeg: 160, smellRange: 2.5, smellSensitivity: 0.6, noise: 0.15, eyeHeight: 0.8 },
     physiology: { maxEnergy: 100, startEnergy: 70, metabolism: 0.4, moveCost: 0.25 },
     mind: {
@@ -109,7 +114,7 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
     species: 'cat',
     label: 'ネコ型',
     // 頭部 (B1): ±90°、体の旋回の 2 倍の速さ (仮置き)
-    body: { radius: 0.3, walkSpeed: 1.4, runSpeed: 4.2, turnRate: 4.5, accel: 9, headRange: (90 * Math.PI) / 180, headTurnRate: 9.0, stepHeight: 0 },
+    body: { radius: 0.3, walkSpeed: 1.4, runSpeed: 4.2, turnRate: 4.5, accel: 9, headRange: (90 * Math.PI) / 180, headTurnRate: 9.0, stepHeight: 0, backSpeed: 0.55 },
     senses: { visionRange: 9, fovDeg: 200, smellRange: 6, smellSensitivity: 1.4, noise: 0.25, eyeHeight: 0.45 },
     physiology: { maxEnergy: 100, startEnergy: 70, metabolism: 0.35, moveCost: 0.22 },
     mind: {

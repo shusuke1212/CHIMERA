@@ -3,6 +3,7 @@ import type { Vec2 } from '../core/types';
 import type { BodyParams } from '../species/profiles';
 import { pushOutCircle } from '../world/geometry';
 import type { World } from '../world/world';
+import { reflexSpeedLimit, type BodySense } from './reflex';
 
 export type Gait = 'walk' | 'run';
 
@@ -11,11 +12,15 @@ export type Gait = 'walk' | 'run';
  * このモジュールで事前実装されており、学習対象には含めない。
  * (B1) look: 見る方向 (世界座標の角度)。頭はこの方向へ、回せる範囲の中で回る。
  * 省略すると頭は正面 (体の向き) に戻る。v0.1・v0.2・R1 の知能は省略するので、頭は常に正面のまま。
+ * (AF-1) move: 向き・速さ・運動方法の命令 (docs/DESIGN_AFFORDANCE.md §4.2)。座標の目標・到着・行き詰まりの判定を持たない。
+ *   direction は体を向けたい向き (世界座標の角度)。speed はその向きに沿った速さ (m/s)。負なら後退 (後退の速さまで)。
+ *   gait は速さの上限 (歩く・走る) を決める。回避反射 (avoid) は使わず、感覚にもとづく速さの制限反射だけが働く。
  */
 export type MotorCommand =
   | { kind: 'idle'; look?: number }
   | { kind: 'goto'; target: Vec2; gait: Gait; look?: number }
-  | { kind: 'turn'; direction: 1 | -1; look?: number };
+  | { kind: 'turn'; direction: 1 | -1; look?: number }
+  | { kind: 'move'; direction: number; speed: number; gait: Gait; look?: number };
 
 const ARRIVE_DIST = 0.45;
 const STUCK_SECONDS = 2.5;
@@ -43,6 +48,15 @@ export class Body {
    */
   headAngle = 0;
   cmd: MotorCommand = { kind: 'idle' };
+  /**
+   * (AF-1) 速さの制限反射が使う感覚 (視覚の奥行き)。move の命令のときだけ、行動主体が知覚と同じ源から渡す。
+   * 身体はこれと自分の接触の感覚だけで減速を決め、真の地形を問い合わせない。
+   */
+  sense: BodySense | null = null;
+  /** (AF-1) 直近ステップで反射が許した速さの上限 (move 以外・証拠なしは Infinity)。観察用 */
+  reflexLimit = Infinity;
+  /** (AF-1) 直近ステップで、反射が命令された速さを制限したか。観察用 */
+  reflexLimited = false;
 
   private bestDist = Infinity;
   private sinceImprove = 0;
@@ -66,7 +80,7 @@ export class Body {
   }
 
   get gait(): Gait | null {
-    return this.cmd.kind === 'goto' ? this.cmd.gait : null;
+    return this.cmd.kind === 'goto' || this.cmd.kind === 'move' ? this.cmd.gait : null;
   }
 
   command(cmd: MotorCommand): void {
@@ -87,14 +101,19 @@ export class Body {
     const before = this.pos;
     const p = this.params;
     this.blockedAhead = false;
+    this.reflexLimit = Infinity;
+    this.reflexLimited = false;
 
     switch (this.cmd.kind) {
       case 'idle':
-        this.speed = Math.max(0, this.speed - p.accel * dt);
+        this.speed = this.slowDown(dt);
         break;
       case 'turn':
         this.heading = wrapAngle(this.heading + this.cmd.direction * p.turnRate * dt);
-        this.speed = Math.max(0, this.speed - p.accel * dt);
+        this.speed = this.slowDown(dt);
+        break;
+      case 'move':
+        this.stepMove(dt);
         break;
       case 'goto': {
         const d = dist(this.pos, this.cmd.target);
@@ -125,7 +144,7 @@ export class Body {
     }
 
     this.contactAngle = null;
-    if (this.speed > 0) {
+    if (this.speed !== 0) {
       const wanted = add(this.pos, scale(fromAngle(this.heading), this.speed * dt));
       let next = wanted;
       for (const o of world.obstacles) {
@@ -141,6 +160,44 @@ export class Body {
     this.lastStepDistance = dist(before, this.pos);
     this.distance += this.lastStepDistance;
     this.stepHead(dt);
+  }
+
+  /** 止まる向きへ減速する (後退中なら 0 へ向けて増やす)。前進だけの既存の命令では従来の式と同じ値になる */
+  private slowDown(dt: number): number {
+    const a = this.params.accel * dt;
+    return this.speed >= 0 ? Math.max(0, this.speed - a) : Math.min(0, this.speed + a);
+  }
+
+  /**
+   * (AF-1) move の実行。体を命令の向きへ旋回の速さの範囲で回し、命令の速さへ加速度の範囲で近づける。
+   * - 向きが大きくずれているうちは、ずれの cos に比例して速さを抑える (横や後ろへ進まない。真後ろなら止まって回る)
+   * - 速さの上限は運動方法 (歩く・走る) と後退の速さ
+   * - 反射は、動く向きの感覚 (奥行き・接触) から止まりきれない速さを減らすだけで、向きは変えない
+   */
+  private stepMove(dt: number): void {
+    const c = this.cmd as Extract<MotorCommand, { kind: 'move' }>;
+    const p = this.params;
+    const dh = wrapAngle(c.direction - this.heading);
+    this.heading = wrapAngle(this.heading + clamp(dh, -p.turnRate * dt, p.turnRate * dt));
+    const max = c.gait === 'run' ? p.runSpeed : p.walkSpeed;
+    let target = clamp(c.speed, -p.backSpeed, max) * Math.max(0, Math.cos(wrapAngle(c.direction - this.heading)));
+    if (target !== 0) {
+      const limit = reflexSpeedLimit({
+        motionAngle: target > 0 ? this.heading : this.heading + Math.PI,
+        radius: this.radius,
+        accel: p.accel,
+        latency: dt,
+        stepHeight: p.stepHeight,
+        sense: this.sense,
+        contactAngle: this.contactAngle,
+      });
+      this.reflexLimit = limit;
+      if (Math.abs(target) > limit) {
+        target = Math.sign(target) * limit;
+        this.reflexLimited = true;
+      }
+    }
+    this.speed += clamp(target - this.speed, -p.accel * dt, p.accel * dt);
   }
 
   /**
