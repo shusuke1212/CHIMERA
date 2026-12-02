@@ -337,6 +337,16 @@ try {
     c2b.mindModel === 'c2b1' && ['運動の予測と結果 (C2b-1)', '今の運動 (意図)', '開始時の期待', '運動の成果', '目的への寄与', '情報の成果', '失敗の 3 つの区別'].every((k) => c2bText.includes(k)),
   );
 
+  // (AF-2) 餌のない施設を選んで動かせる (餌は出ない)
+  for (const id of ['empty-field', 'sight-detour-nofood', 'gap-room']) {
+    await page.locator('#panel select').first().selectOption(id);
+    await click(page, '▶ 開始');
+    await page.waitForTimeout(1200);
+  }
+  const af2 = await snap(page);
+  check('(AF-2) 餌のない施設 (何もない広場・見通しと回り込みの餌なし・隙間と低い壁の部屋) を選んで動かせる', af2.time > 0 && (await page.locator('#panel select').first().inputValue()) === 'gap-room' && af2.seenIds.length === 0);
+  await page.screenshot({ path: `${outDir}/${label}-7-af2.png` });
+
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
     check('外部通信を禁止する CSP が設定されている', /default-src 'none'/.test(csp) && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp));
