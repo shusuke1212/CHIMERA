@@ -20,7 +20,8 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasGoals, hasHead, hasSpace, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasGoals, hasHead, hasSpace, isAfModel, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { AF, AF_CHANGE_LABELS, AF_KIND_LABELS, AfBrain, SPEED_LABELS, describe as describeAf, type AfCandidate } from '../mind/afBrain';
 import type { MotorEpisode } from '../mind/motorEpisodes';
 import { SPACE_CHANNEL_LABELS, TALL } from '../mind/spaceBelief';
 import { MOTION_MODE_LABELS, PASSABILITIES, PASSABILITY_LABELS, assessCell, bodyCapabilities, surfaceMeaning, type CellAssessment } from '../mind/traversal';
@@ -32,7 +33,7 @@ import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
 import { SPACE_COLORS, SceneView, type Layers, type SpaceSnapshot } from '../render/sceneView';
 import type { AgentTrialMetrics, MindStore, SimEvent, Simulation } from '../sim/simulation';
 import { PHYSIOLOGY_CONDITIONS, PHYSIOLOGY_LABELS, PROFILES } from '../species/profiles';
-import { REVISIT_AFTER } from '../sim/survey';
+import { PLACE_REVISIT_AFTER, REVISIT_AFTER } from '../sim/survey';
 
 type RunState = 'stopped' | 'running' | 'paused';
 const RUN_LABEL: Record<RunState, string> = { stopped: '停止中', running: '実行中', paused: '一時停止中' };
@@ -88,6 +89,11 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   if (text) e.textContent = text;
   return e;
 };
+
+/** (C2a・AF-3) 個体の空間の特徴の信念 (持たない知能では null) */
+function spaceOf(a: Agent) {
+  return a.brain instanceof GoalBrain || a.brain instanceof AfBrain ? a.brain.space : null;
+}
 
 function table(head: string[], rows: string[][], empty: string): HTMLElement {
   if (rows.length === 0) return el('div', { class: 'legend' }, empty);
@@ -599,13 +605,15 @@ export class LabApp {
       const since = (this.sim.time - g.start).toFixed(1);
       add('目的', `${GOAL_KIND_LABELS[g.kind]}${obj} (${since}秒、運動の終了 ${g.motorEnds}回・うち失敗 ${g.failures}回)`);
     }
-    add(a.brain instanceof GoalBrain ? '運動 (今の行動)' : '行動状態', cur ? OPTION_LABELS[cur.id] + motive + (a.alive ? ` — ${motion}` : ' (停止)') : '—');
+    const act = a.brain instanceof AfBrain ? a.brain.afAction : null;
+    const label = act ? describeAf(act) : cur ? OPTION_LABELS[cur.id] + motive : null;
+    add(a.brain instanceof GoalBrain ? '運動 (今の行動)' : '行動状態', label ? label + (a.alive ? ` — ${motion}` : ' (停止)') : '—');
     add('移動目標', cur?.target ? xz(cur.target) : '—');
     add('エネルギー', `${a.energy.toFixed(1)} / ${a.profile.physiology.maxEnergy}`);
     add('視覚センサー', `視野角 ${sen.fovDeg}° / 視認距離 ${sen.visionRange}m`);
     // (B1) 頭の向き (固有感覚) と注視
     const headRange = deg(a.profile.body.headRange);
-    add('頭の向き', p?.head !== undefined && hasHead(a.mindModel) && this.cfg.ablation?.head !== false ? `${deg(p.head)} (体の正面から。回せる範囲 ±${headRange})` : '正面 (頭は動かさない)');
+    add('頭の向き', p?.head !== undefined && (hasHead(a.mindModel) || isAfModel(a.mindModel)) && this.cfg.ablation?.head !== false ? `${deg(p.head)} (体の正面から。回せる範囲 ±${headRange})` : '正面 (頭は動かさない)');
     if (a.brain instanceof DriveBrain && a.brain.attention && a.brain.attention.target !== null) {
       const at = a.brain.attention;
       add('注視', `${deg(wrapAngle(at.target! - a.body.heading))} の方向を ${(this.sim.time - at.since).toFixed(1)}秒 / 切り替え ${at.switches}回`);
@@ -652,6 +660,10 @@ export class LabApp {
   }
 
   private renderDecision(a: Agent): void {
+    if (a.brain instanceof AfBrain) {
+      this.ui.decision.replaceChildren(...this.renderAfDecision(a.brain), this.renderGaze(a.brain), this.renderActionHistory(a));
+      return;
+    }
     if (a.brain instanceof DriveBrain) {
       this.renderDriveDecision(a.brain);
       if (a.brain.attention) this.ui.decision.append(this.renderGaze(a.brain));
@@ -681,6 +693,94 @@ export class LabApp {
       t.append(tr);
     });
     this.ui.decision.replaceChildren(el('h3', {}, `行動選択の内訳 (${d.time.toFixed(1)}s, 灰色 = 選べない)`), t, this.renderActionHistory(a));
+  }
+
+  /**
+   * (AF-3) 行動の候補と評価 (動物の認識)。知覚と信念から作った候補ごとに、実現可能性・情報の見込み (未知の発見・既知の再確認)・
+   * 活動の負担・疲労と好奇心による項・向きを変える負担・面の近さ・合計を示す。候補は向き × 速さなどで 53 個あるので、
+   * 種類ごとの最良と、合計の上位を表示する。
+   */
+  private renderAfDecision(b: AfBrain): HTMLElement[] {
+    const c = b.lastCandidates;
+    const f = (x: number, d = 2) => x.toFixed(d);
+    const name = (x: AfCandidate) => describeAf(x);
+    const act = b.afAction;
+    const shown: AfCandidate[] = [];
+    for (const kind of ['move', 'back', 'turn', 'stand', 'rest'] as const) {
+      const best = c.find((x) => x.kind === kind);
+      if (best) shown.push(best);
+    }
+    for (const x of c.slice(0, 5)) if (!shown.includes(x)) shown.push(x);
+    if (act) {
+      const cur = c.find((x) => x.key === act.key);
+      if (cur && !shown.includes(cur)) shown.push(cur);
+    }
+    shown.sort((x, y) => y.value - x.value);
+    const rows = shown.map((x) => [
+      name(x) + (act && x.key === act.key ? ' ◀実行中' : ''),
+      x.kind === 'move' || x.kind === 'back' ? `${f(x.knownFree, 1)}m / ${(x.feasibility * 100).toFixed(0)}%` : '—',
+      `${f(x.infoNovel, 3)} / ${f(x.infoKnown, 3)}`,
+      f(x.terms.info),
+      f(x.terms.effort),
+      f(x.terms.rest),
+      f(x.terms.turn + x.terms.risk),
+      f(x.value, 3),
+    ]);
+    const d = b.lastAf;
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    add('選んだ行動', act ? describeAf(act) : '—');
+    const motor = !act
+      ? '—'
+      : act.kind === 'move'
+        ? `move (向き ${deg(act.direction)}・${f(act.speed)} m/s・${SPEED_LABELS[act.speedLevel ?? 'walk']})`
+        : act.kind === 'back'
+          ? `move (後退 ${f(act.speed)} m/s)`
+          : act.kind === 'turn'
+            ? `move (速さ 0・${deg(act.direction)} へ向きを変える)`
+            : 'idle (止まる。頭と視線は注意が動かす)';
+    add('身体命令', motor);
+    if (act && b.lastPercept) {
+      const held = b.lastPercept.time - act.start;
+      const me = c.find((x) => x.key === act.key);
+      const other = c.find((x) => x.key !== act.key);
+      const gap = me && other ? other.value - me.value : null;
+      add(
+        '継続性',
+        `${f(held, 1)}秒続けている (${held < AF.minDuration ? `${AF.minDuration}秒未満は変えない` : '他の候補との比較中'}) / 最良の他の候補との差 ${gap === null ? '—' : f(gap, 3)} (変更には +${AF.switchMargin} 以上)`,
+      );
+    }
+    add('最後の変更', d ? `${f(d.time, 1)}s ${AF_CHANGE_LABELS[d.reason]}${d.detail ? ` (${d.detail})` : ''}${d.from ? ` — ${d.from} から` : ''}` : '—');
+    const sm = b.summary();
+    const total = Object.values(sm.time).reduce((x, y) => x + y, 0);
+    add(
+      '時間の配分',
+      total > 0
+        ? (Object.keys(sm.time) as (keyof typeof sm.time)[])
+            .map((k) => `${AF_KIND_LABELS[k]} ${((100 * sm.time[k]) / total).toFixed(0)}%`)
+            .join(' / ')
+        : '—',
+    );
+    add('得た情報 (確かさの増加)', `未知の発見 ${f(sm.infoGainNovel, 0)} / 既知の再確認 ${f(sm.infoGainKnown, 0)} (区画数相当)`);
+    add(
+      '変更の理由の累計',
+      (Object.keys(sm.changes) as (keyof typeof sm.changes)[])
+        .filter((k) => sm.changes[k] > 0)
+        .map((k) => `${AF_CHANGE_LABELS[k]} ${sm.changes[k]}`)
+        .join(' / ') + ` / 向きの調整 ${sm.adjustments}`,
+    );
+    return [
+      el('h3', {}, `行動の候補と評価 (AF-3、${b.lastPercept ? f(b.lastPercept.time, 1) : '—'}s)`),
+      kv,
+      table(['候補', '確かに進める距離 / 実現可能性', '情報の見込み 未知 / 既知', '好奇心×情報', '負担 (疲労込み)', '疲労 (休む)', '向き・面の近さ', '合計'], rows, '—'),
+      el(
+        'div',
+        { class: 'legend' },
+        `すべて個体の知覚と信念による値です (真の地形ではありません)。候補は毎回すべて (向き ${AF.directions} × 速さ 3 段階・下がる・その場で向きを変える・止まって見る・休む) を評価し、${AF.evaluateEvery} 秒ごとに見直します。` +
+          `行動を変えるのは、今の行動が成り立たなくなったとき、または ${AF.minDuration} 秒以上続けた後に他の候補の合計が ${AF.switchMargin} 以上上回ったときです。空腹はまだ評価に入れていません (AF-4 まで)。` +
+          '3D 表示の水色の線は向きごとの「確かに空いていると分かっている距離」(明るいほど価値が高い)、黄色の線は選んだ行動の向きです。',
+      ),
+    ];
   }
 
   /** (B1) 視線の候補の評価 (上位 5 方向)。見る価値 = 好奇心 × 不確かさ + 空腹 × 食べ物の期待 + 進行方向 − 向きを変える負担 */
@@ -984,6 +1084,7 @@ export class LabApp {
     add('施設のうち視野に入った区画', `${pct(s.seenShare)} (${s.newCells} 区画)`);
     add('見直した区画', `${s.revisits} 回 (${REVISIT_AFTER} 秒以上見ていなかった区画)`);
     add('休息・停止の開始', `休息 ${s.rest.count} 回 / 停止 ${s.halt.count} 回 (うち周囲を把握した状態 ${s.rest.lowUnknown} / ${s.halt.lowUnknown})`);
+    add('体の向きの変化', `平均 ${deg(s.turnRate ?? 0)}/秒 · 左右の揺れ ${s.swayReversals ?? 0} 回 · 同じ場所への再訪 ${s.placeRevisits ?? 0} 回 (${PLACE_REVISIT_AFTER} 秒以上たってから)`);
     add('活動の負担 (倍率適用前)', `起きている ${e.loadAwake.toFixed(1)} · 休息 ${e.loadRest.toFixed(1)} · 移動 ${e.loadMove.toFixed(1)} → 実際の消費 ${e.spent.toFixed(1)} (×${a.energyCostScale})`);
     return [
       el('h3', {}, '周囲の認識と活動の負担 (観察)'),
@@ -1064,7 +1165,7 @@ export class LabApp {
     add('通過可能と推定したが実際は通れない', pc(s.falsePassableShare));
     add('証拠のある区画', pc(s.coveredShare));
     const i = this.selectedCell;
-    const sb = a.brain instanceof GoalBrain ? a.brain.space : null;
+    const sb = spaceOf(a);
     if (sb && i >= 0 && i < sb.size) {
       const c = sb.cellCenter(i);
       const r = a.profile.body.radius;
@@ -1108,7 +1209,7 @@ export class LabApp {
 
   /** (C2a) 個体の信念と評価から、表示用のスナップショットを作る (画面の時間で 0.5 秒ごと。高速再生でも負荷が増えないように) */
   private updateSpaceSnapshot(a: Agent): void {
-    const sb = a.brain instanceof GoalBrain ? a.brain.space : null;
+    const sb = spaceOf(a);
     if (!sb) {
       this.spaceSnap = null;
       return;
@@ -1147,7 +1248,7 @@ export class LabApp {
 
   /** (C2a) 空間の推定: マップ・区分ごとの数・足元と正面・選んだ区画の根拠 */
   private renderSpace(a: Agent): void {
-    const sb = a.brain instanceof GoalBrain ? a.brain.space : null;
+    const sb = spaceOf(a);
     if (!sb) {
       this.ui.space.replaceChildren();
       this.spaceSnap = null;

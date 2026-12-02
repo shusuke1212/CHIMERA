@@ -2,6 +2,8 @@ import { dist } from '../core/math';
 import type { Vec2 } from '../core/types';
 import { Brain } from '../mind/brain';
 import { DRIVE_SELECTION, DRIVE_TIMEOUT, DriveBrain, type DriveEvaluation } from '../mind/driveBrain';
+import { AfBrain } from '../mind/afBrain';
+import { RandomWalkBrain } from '../mind/randomWalkBrain';
 import type { Mind } from '../mind/mind';
 import { OPTION_IDS, OPTION_TIMEOUT, type OptionId } from '../mind/options';
 import type { Percept } from '../mind/perception';
@@ -193,6 +195,9 @@ export class ActionObserver {
   }
 
   private classify(r: Running, p: Percept, decisionReason: string | undefined, ateBefore: boolean): EndReason {
+    // (AF-3) 時間切れ・到着の判定を持たない。変更の理由 (AF の区分) は AF の観察に別に記録する
+    if (this.brain instanceof AfBrain) return this.brain.lastChange === 'better' ? 'interrupt' : p.stuck ? 'stuck' : 'situation';
+    if (this.brain instanceof RandomWalkBrain) return 'situation';
     if (decisionReason === 'interrupt') return 'interrupt';
     if (decisionReason === 'forced') return 'reflex';
     const timeout = this.brain instanceof DriveBrain ? DRIVE_TIMEOUT[r.id] : OPTION_TIMEOUT[r.id];

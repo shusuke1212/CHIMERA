@@ -11,6 +11,7 @@ import { OPTION_IDS, type OptionId } from '../mind/options';
 import type { ObservationSummary } from './observer';
 import { DEFAULT_PHYSIOLOGY, PROFILES, type PhysiologyCondition } from '../species/profiles';
 import type { SurveySummary } from './survey';
+import { AfBrain, type AfSummary } from '../mind/afBrain';
 import type { Scenario } from '../experiment/scenarios';
 import { World } from '../world/world';
 
@@ -71,6 +72,8 @@ export interface AgentTrialMetrics {
   energyUse?: { loadAwake: number; loadRest: number; loadMove: number; spent: number };
   /** v0.2.0-dev.13 で追加: 周囲の認識・情報の獲得と、停止・休息の状況 (観察者と個体の信念を区別) */
   survey?: SurveySummary;
+  /** v0.2.0-dev.14 で追加: (AF-3) 行動の区分ごとの時間・変更の理由・得た情報 (AF-3 のみ) */
+  af?: AfSummary;
 }
 
 export interface TrialMetrics {
@@ -205,6 +208,7 @@ export class Simulation {
         physiology: { ...(this.opts.physiology ?? DEFAULT_PHYSIOLOGY) },
         energyUse: { ...a.energyUse },
         survey: a.survey.summary(),
+        ...(a.brain instanceof AfBrain ? { af: a.brain.summary() } : {}),
       })),
     };
   }

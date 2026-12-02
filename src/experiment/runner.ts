@@ -12,7 +12,8 @@ import { Simulation, type AgentTrialMetrics, type MindStore, type TrialMetrics }
 import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
 import { DEFAULT_PHYSIOLOGY, type PhysiologyCondition } from '../species/profiles';
-import type { OnsetSummary } from '../sim/survey';
+import { TIME_BINS, type OnsetSummary } from '../sim/survey';
+import type { AfSummary } from '../mind/afBrain';
 
 /** 保存ファイルの形式バージョン (アプリのバージョンと同じ値を書く。読込時は参照しない) */
 export const CHIMERA_VERSION = APP_VERSION;
@@ -287,6 +288,27 @@ function surveyCells(a: AgentTrialMetrics): string[] {
     ...(s ? s.local.map((b) => n(b.time, 2)) : ['', '', '']), ...(s ? s.local.map((b) => n(b.meanSpeed, 3)) : ['', '', '']),
     ...onset(s?.rest), ...onset(s?.halt),
     s?.beliefCellsKnown === null || s?.beliefCellsKnown === undefined ? '' : String(s.beliefCellsKnown), n(s?.meanBeliefUncertainty),
+    n(s?.turnRate), s?.swayReversals === undefined ? '' : String(s.swayReversals), s?.placeRevisits === undefined ? '' : String(s.placeRevisits),
+    ...(s?.bins ? s.bins.flatMap((b) => [String(b.newCells), String(b.revisits), n(b.distance, 2), n(b.rest, 2)]) : Array(TIME_BIN_COLUMNS.length).fill('')),
+    ...afCells(a.af),
+  ];
+}
+
+const TIME_BIN_COLUMNS = Array.from({ length: TIME_BINS }, (_, i) => [`bin${i + 1}_new`, `bin${i + 1}_revisit`, `bin${i + 1}_dist`, `bin${i + 1}_rest`]).flat();
+const AF_KINDS = ['move', 'back', 'turn', 'stand', 'rest'] as const;
+const AF_CHANGES = ['start', 'better', 'infeasible', 'finished'] as const;
+
+function afCells(af: AfSummary | undefined): string[] {
+  if (!af) return Array(AF_KINDS.length + AF_CHANGES.length + 5).fill('');
+  const n = (x: number | null, d = 4) => (x === null ? '' : x.toFixed(d));
+  return [
+    ...AF_KINDS.map((k) => af.time[k].toFixed(2)),
+    ...AF_CHANGES.map((r) => String(af.changes[r])),
+    String(af.adjustments),
+    af.infoGainNovel.toFixed(2),
+    af.infoGainKnown.toFixed(2),
+    n(af.restInfoNovel),
+    n(af.restInfoKnown),
   ];
 }
 
@@ -407,6 +429,12 @@ export function toCSV(result: ExperimentResult): string {
     'local_low_s', 'local_mid_s', 'local_high_s', 'local_low_speed', 'local_mid_speed', 'local_high_speed',
     ...ONSET_COLUMNS.map((c) => `rest_${c}`), ...ONSET_COLUMNS.map((c) => `halt_${c}`),
     'belief_cells_known', 'belief_mean_unc',
+    // v0.2.0-dev.14 で末尾に追加 (AF-3)。turn_rate・sway・place_revisits・bin* は全モデルの観察者の値 (bin は 30 秒ごと)。
+    // af_*: AF-3 のみ (行動の区分ごとの時間、変更の理由、個体の空間の知識で得た情報 = 確かさの増加の合計、休息を選んだ時点の止まって見る候補の情報の見込み)
+    'turn_rate', 'sway_reversals', 'place_revisits',
+    ...TIME_BIN_COLUMNS,
+    ...AF_KINDS.map((k) => `af_${k}_s`), ...AF_CHANGES.map((r) => `af_change_${r}`), 'af_adjustments',
+    'af_info_novel', 'af_info_known', 'af_rest_info_novel', 'af_rest_info_known',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
