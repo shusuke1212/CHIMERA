@@ -66,4 +66,6 @@ npm run experiment -- --verify                       # 再現性の確認 (ヘ�
 - [docs/MANUAL_TEST.md](docs/MANUAL_TEST.md) — Windows / Chrome / Edge での手動確認手順
 - [docs/SPEC_v0.1.md](docs/SPEC_v0.1.md) — 初回実装の範囲・未実装・既知の問題
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — モジュール構成とデータの流れ
+- [docs/DESIGN_COORDINATION.md](docs/DESIGN_COORDINATION.md) — 目的・注意・運動の協調 (C 系) の設計
+- [docs/DESIGN_AFFORDANCE.md](docs/DESIGN_AFFORDANCE.md) — アフォーダンス主体の行動生成 (AF 系・案 B) の設計
 - [CLAUDE.md](CLAUDE.md) — 実装担当 (Claude Code) 向けの作業規約
