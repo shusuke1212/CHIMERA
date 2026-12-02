@@ -7,6 +7,7 @@ import { OPTION_IDS, OPTION_TIMEOUT, type OptionId } from '../mind/options';
 import type { Percept } from '../mind/perception';
 import type { GazeSummary } from './gaze';
 import type { GoalSummary } from './goals';
+import type { SpaceSummary } from './space';
 import type { RelationSummary } from './relations';
 
 
@@ -72,12 +73,20 @@ export interface ObservationSummary {
   reevaluations: number;
   /** v0.2 系: 継続ボーナスがなければ切り替わっていた再評価の回数 */
   persistenceHolds: number;
+  /**
+   * 身体の「行き詰まり」判定が新たに立った回数 (docs/KNOWN_ISSUES.md KI-3)。
+   * endReasons.stuck (行き詰まりで終わった行動の数) は、判定が立ったまま同じ命令が出し直されると重複して数えられる。
+   * なお、この判定自体が「2.5 秒間、目標までの直線距離が 0.2m 以上縮まらない」という基準で、物理的に動けないことを必ずしも意味しない (KI-4)
+   */
+  bodyStuckEvents?: number;
   /** (B0) 個体と環境の物理的な関係 (真の世界を使う観察側の記録) */
   relations?: RelationSummary;
   /** (B1) 頭部と視線 (B1 の知能のみ) */
   gaze?: GazeSummary;
   /** (C1) 接近の連続性 (v0.2 系の知能) と目的の記録 (C1 のみ) */
   goals?: GoalSummary;
+  /** (C2a) 空間の推定と真の地形の比較 (C2a のみ。観察側) */
+  space?: SpaceSummary;
 }
 
 const FOOD_ACTIONS: OptionId[] = ['eat_visible', 'recall_food', 'forage_site', 'follow_scent'];
@@ -109,6 +118,8 @@ export class ActionObserver {
   private persistenceHolds = 0;
   private lastDecision: unknown = null;
   private lastEvaluation: unknown = null;
+  private bodyStuckEvents = 0;
+  private wasStuck = false;
 
   constructor(private readonly brain: Mind) {}
 
@@ -129,8 +140,10 @@ export class ActionObserver {
     this.lastDecision = d;
   }
 
-  /** 身体が動いた後に呼ぶ */
-  afterMove(dt: number, stepDistance: number): void {
+  /** 身体が動いた後に呼ぶ。bodyStuck: 身体の「行き詰まり」判定 */
+  afterMove(dt: number, stepDistance: number, bodyStuck = false): void {
+    if (bodyStuck && !this.wasStuck) this.bodyStuckEvents++;
+    this.wasStuck = bodyStuck;
     this.time += dt;
     const moving = stepDistance / dt >= MOVING_SPEED;
     if (moving) this.movingTime += dt;
@@ -162,6 +175,7 @@ export class ActionObserver {
       memoryOptionProb: isDrive && this.probDecisions > 0 ? this.memProbSum / this.probDecisions : null,
       reevaluations: this.reevaluations,
       persistenceHolds: this.persistenceHolds,
+      bodyStuckEvents: this.bodyStuckEvents,
     };
   }
 

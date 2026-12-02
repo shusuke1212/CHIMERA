@@ -20,13 +20,15 @@ import { SCENARIOS } from '../experiment/scenarios';
 import { Brain } from '../mind/brain';
 import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive } from '../mind/driveBrain';
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
-import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasHead, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasGoals, hasHead, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
+import { SPACE_CHANNEL_LABELS, TALL } from '../mind/spaceBelief';
+import { MOTION_MODE_LABELS, PASSABILITIES, PASSABILITY_LABELS, assessCell, bodyCapabilities, surfaceMeaning, type CellAssessment } from '../mind/traversal';
 import { GOAL_KIND_LABELS, GOAL_OUTCOME_LABELS, GOAL_OUTCOMES, GoalBrain } from '../mind/goalBrain';
 import { FIXATION_BIN_LABELS } from '../sim/gaze';
 import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
 import { APPROACH_LABELS, APPROACH_OUTCOMES } from '../sim/relations';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
-import { SceneView, type Layers } from '../render/sceneView';
+import { SPACE_COLORS, SceneView, type Layers, type SpaceSnapshot } from '../render/sceneView';
 import type { AgentTrialMetrics, MindStore, SimEvent, Simulation } from '../sim/simulation';
 import { PROFILES } from '../species/profiles';
 
@@ -45,12 +47,13 @@ const CHANNEL = channelFromPath(typeof location === 'undefined' ? '' : location.
 /** 画面の条件から比較条件を作る。研究用モデル以外は無し。「頭を正面に固定」は B1・C1、「目的の保持なし」は C1 のときだけ */
 function ablationFor(model: MindModel, prev: Ablation | undefined, headFixed: boolean, goalOff: boolean): Ablation | undefined {
   if (!isResearchModel(model)) return undefined;
-  const { head: _head, goalRetention: _goal, motorFailure: _motor, ...rest } = prev ?? {};
+  const { head: _head, goalRetention: _goal, motorFailure: _motor, spaceBelief: _space, ...rest } = prev ?? {};
   const next: Ablation = {
     ...rest,
     ...(hasHead(model) && headFixed ? { head: false } : {}),
-    ...(model === 'c1' && goalOff ? { goalRetention: false } : {}),
-    ...(model === 'c1' && prev?.motorFailure === false ? { motorFailure: false } : {}),
+    ...(hasGoals(model) && goalOff ? { goalRetention: false } : {}),
+    ...(hasGoals(model) && prev?.motorFailure === false ? { motorFailure: false } : {}),
+    ...(model === 'c2a' && prev?.spaceBelief === false ? { spaceBelief: false } : {}),
   };
   return Object.keys(next).length > 0 ? next : undefined;
 }
@@ -72,6 +75,7 @@ const COMPARE_SETS: Record<string, { label: string; keys: string[] }> = {
   base: { label: '基準 (v0.1・v0.2・R1)', keys: ['v0.1', 'drives', 'r1'] },
   b1: { label: 'B1 (R1・B1・B1 頭固定)', keys: ['r1', 'b1', 'b1-head-fixed'] },
   c1: { label: 'C1 (B1・C1)', keys: ['b1', 'c1'] },
+  c2a: { label: 'C2a (C1・C2a)', keys: ['c1', 'c2a'] },
 };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text = '') => {
@@ -186,14 +190,21 @@ export class LabApp {
   private view: SceneView;
   private state: RunState = 'stopped';
   private speed = 1;
-  private layers: Layers = { truth: true, perceived: true, vision: true, trail: true, follow: false };
+  private layers: Layers = { truth: true, perceived: true, vision: true, trail: true, follow: false, space: true };
+  /** (C2a) 空間の推定の表示用スナップショットと、その時点の評価 (区画ごと) */
+  private spaceSnap: SpaceSnapshot | null = null;
+  private spaceAssess: CellAssessment[] = [];
+  private spaceAt = -Infinity;
+  private spaceSimAt = -Infinity;
+  /** (C2a) マップで選んだ区画 (-1 は未選択) */
+  private selectedCell = -1;
   private acc = 0;
   private lastFrame = performance.now();
   private lastPanel = 0;
   private busy = false;
   private lastLoggedEvents = -1;
   private ui!: Record<
-    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'mapTitle' | 'mapLegend' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
+    'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'mapTitle' | 'mapLegend' | 'space' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
     HTMLElement
   > & { start: HTMLButtonElement; pause: HTMLButtonElement; controls: Record<string, HTMLInputElement | HTMLSelectElement> };
 
@@ -234,6 +245,11 @@ export class LabApp {
   private resetTrial(): void {
     this.sim = createSimulation(this.cfg, this.trial, this.minds);
     this.view.build(this.sim);
+    this.spaceSnap = null;
+    this.spaceAssess = [];
+    this.spaceAt = -Infinity;
+    this.spaceSimAt = -Infinity;
+    this.selectedCell = -1;
     this.state = 'stopped';
     this.acc = 0;
     this.lastLoggedEvents = -1;
@@ -318,6 +334,7 @@ export class LabApp {
       }
     }
     this.view.sync(this.sim, this.layers, this.state === 'running' ? realDt * this.speed : 0);
+    this.view.setSpace(this.spaceSnap, this.layers.space);
     if (now - this.lastPanel > PANEL_REFRESH_MS) {
       this.lastPanel = now;
       if (this.state === 'running') this.refreshPanel();
@@ -442,6 +459,7 @@ export class LabApp {
       ['vision', '視野'],
       ['trail', '軌跡'],
       ['follow', 'カメラ追従'],
+      ['space', '空間の推定 (C2a)'],
     ];
     for (const [k, label] of layerDefs) {
       const c = check(this.layers[k]);
@@ -461,6 +479,8 @@ export class LabApp {
     const map = el('canvas', { class: 'map' });
     const mapTitle = el('h3', {}, '探索履歴 (記憶マップ)');
     const mapLegend = el('div', { class: 'legend' }, '青: 滞在した場所 / 黄: 最後に確認したターゲット / 白: 現在地');
+    // (C2a) 空間の推定 (C2a のときだけ中身が入る)
+    const space = el('div');
     p.append(
       el('h2', { class: 'perceived' }, '動物の認識 — 動物が知っていること'),
       drives,
@@ -468,6 +488,7 @@ export class LabApp {
       mapTitle,
       map,
       mapLegend,
+      space,
       decision,
     );
 
@@ -504,7 +525,7 @@ export class LabApp {
     this.viewport.append(overlay, legend);
 
     this.ui = {
-      purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, results, compare, log, info, overlay, start, pause,
+      purpose, status, perceived, drives, decision, truth, map, mapTitle, mapLegend, space, results, compare, log, info, overlay, start, pause,
       controls: { scenario, species, mind, seed, learning, headFixed, goalOff },
     };
     this.syncControls();
@@ -522,7 +543,7 @@ export class LabApp {
     (c.headFixed as HTMLInputElement).checked = this.cfg.ablation?.head === false;
     (c.headFixed as HTMLInputElement).disabled = !hasHead(this.cfg.mindModel ?? 'v0.1');
     (c.goalOff as HTMLInputElement).checked = this.cfg.ablation?.goalRetention === false;
-    (c.goalOff as HTMLInputElement).disabled = this.cfg.mindModel !== 'c1';
+    (c.goalOff as HTMLInputElement).disabled = !hasGoals(this.cfg.mindModel ?? 'v0.1');
   }
 
   // ---------- パネルの更新 ----------
@@ -545,6 +566,7 @@ export class LabApp {
     this.renderDecision(a);
     this.renderTruth(a);
     this.renderMap(a);
+    this.renderSpace(a);
     this.renderLog();
   }
 
@@ -848,6 +870,16 @@ export class LabApp {
         const xs = out[m].map((a) => a.observation?.goals).filter((g) => g && g.lostTargets > 0).map((g) => g!.lostThenEaten / g!.lostTargets);
         return xs.length ? pct(mean(xs)) : '—';
       }),
+      row('身体の行き詰まり判定が立った回数 (重複なし・直線距離基準)', (m) => mean(out[m].map((a) => a.observation?.bodyStuckEvents ?? 0)).toFixed(1)),
+      row('(C2a) 低い壁を通過不能と推定した長さ', (m) => {
+        const xs = out[m].map((a) => a.observation?.space?.lowObstacleBlockedShare).filter((x): x is number => typeof x === 'number');
+        return xs.length ? pct(mean(xs)) : '—';
+      }),
+      row('(C2a) 推定の誤り: 不能と推定したが通れる / 可能と推定したが通れない', (m) => {
+        const sp = out[m].map((a) => a.observation?.space).filter((x) => x !== undefined);
+        if (!sp.length) return '—';
+        return `${pct(mean(sp.map((x) => x!.falseBlockedShare ?? 0)))} / ${pct(mean(sp.map((x) => x!.falsePassableShare ?? 0)))}`;
+      }),
       row('(C1) 目的: 達成 / 変更 / 放棄 / 反射', (m) => {
         const gs = out[m].map((a) => a.observation?.goals?.goals).filter((g) => g !== undefined);
         if (!gs.length) return '—';
@@ -906,7 +938,31 @@ export class LabApp {
       el('div', { class: 'legend' }, '「推定: 〜」は観察上の推定で、原因を断定するものではありません。'),
       ...(a.gaze.active ? this.gazeBlock(a) : []),
       ...(a.goals.active ? this.goalBlock(a) : []),
+      ...(a.space.active ? this.spaceTruthBlock(a) : []),
     );
+  }
+
+  /** (C2a) 空間の推定と真の地形の比較 (観察側。推定の誤りも観察対象) */
+  private spaceTruthBlock(a: Agent): HTMLElement[] {
+    // 空間の推定の表示と同じ時刻の値を使う (画面の時間で 0.5 秒ごと)
+    const s = a.space.at(this.sim.world, this.spaceSimAt === -Infinity ? this.sim.time : this.spaceSimAt);
+    if (!s) return [];
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    const pc = (x: number | null) => (x === null ? '—' : `${(x * 100).toFixed(0)}%`);
+    add('低い壁の長さのうち通過不能と推定', `${pc(s.lowObstacleBlockedShare)} (判断できない ${pc(s.lowObstacleUnknownShare)})`);
+    add('通過不能と推定したが実際は通れる', pc(s.falseBlockedShare));
+    add('通過可能と推定したが実際は通れない', pc(s.falsePassableShare));
+    add('証拠のある区画', pc(s.coveredShare));
+    const i = this.selectedCell;
+    const sb = a.brain instanceof GoalBrain ? a.brain.space : null;
+    if (sb && i >= 0 && i < sb.size) {
+      const c = sb.cellCenter(i);
+      const r = a.profile.body.radius;
+      const obs = this.sim.world.obstacles.find((o) => c.x + 0.25 > o.minX && c.x - 0.25 < o.maxX && c.z + 0.25 > o.minZ && c.z - 0.25 < o.maxZ);
+      add('選んだ区画の真の状態', `${this.sim.world.isFree(c, r) && this.sim.world.inBounds(c, r) ? '体が通れる' : '体が通れない'}${obs ? ` (障害物 高さ ${obs.height}m)` : ''}`);
+    }
+    return [el('h3', {}, '空間の推定の当たり外れ (真の地形と比較)'), kv];
   }
 
   /** (C1) 接近の連続性と目的の記録 (観察側の記録) */
@@ -939,6 +995,152 @@ export class LabApp {
     add('正面以外で見つけたターゲットへ', g.offFrontShare === null ? '—' : `${(g.offFrontShare * 100).toFixed(0)}% (${g.approachChoices}回中)`);
     add('接近中に見失った', `視線が外れて ${g.lostByLookingAway}回 / その他 ${g.lostOther}回`);
     return [el('h3', {}, '頭部と視線'), kv];
+  }
+
+  /** (C2a) 個体の信念と評価から、表示用のスナップショットを作る (画面の時間で 0.5 秒ごと。高速再生でも負荷が増えないように) */
+  private updateSpaceSnapshot(a: Agent): void {
+    const sb = a.brain instanceof GoalBrain ? a.brain.space : null;
+    if (!sb) {
+      this.spaceSnap = null;
+      return;
+    }
+    const t = this.sim.time;
+    const real = performance.now();
+    if (this.spaceSnap && (t === this.spaceSimAt || real - this.spaceAt < 500)) return;
+    this.spaceAt = real;
+    this.spaceSimAt = t;
+    const cap = bodyCapabilities(a.profile, 'walk');
+    const n = sb.size;
+    const cls = new Uint8Array(n);
+    const surface = new Float32Array(n);
+    const low = new Uint8Array(n);
+    const assess: CellAssessment[] = new Array(n);
+    // 近くに証拠の無い区画は評価を省いて「判断できない」にする (評価の結果は同じ)
+    const near = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (!sb.touched(i)) continue;
+      for (const j of sb.cellsWithin(sb.cellCenter(i), cap.radius + 0.4 + sb.cellSize)) near[j] = 1;
+    }
+    const none: CellAssessment = { passability: 'unknown', cost: 3, confidence: 1, obstacle: 0, free: 0, near: 0, reasons: [] };
+    for (let i = 0; i < n; i++) {
+      const r = near[i] ? assessCell(sb, i, t, cap) : none;
+      assess[i] = r;
+      cls[i] = PASSABILITIES.indexOf(r.passability);
+      if (sb.evidence('surface', i, t) > 0.3) {
+        surface[i] = sb.surfaceHeight[i];
+        low[i] = sb.surfaceHeight[i] < cap.eyeHeight ? 1 : 0;
+      }
+    }
+    const o = sb.cellCenter(0);
+    this.spaceAssess = assess;
+    this.spaceSnap = { cols: sb.cols, rows: sb.rows, cellSize: sb.cellSize, ox: o.x - sb.cellSize / 2, oz: o.z - sb.cellSize / 2, cls, surface, lowSurface: low };
+  }
+
+  /** (C2a) 空間の推定: マップ・区分ごとの数・足元と正面・選んだ区画の根拠 */
+  private renderSpace(a: Agent): void {
+    const sb = a.brain instanceof GoalBrain ? a.brain.space : null;
+    if (!sb) {
+      this.ui.space.replaceChildren();
+      this.spaceSnap = null;
+      return;
+    }
+    const before = this.spaceSnap;
+    this.updateSpaceSnapshot(a);
+    const snap = this.spaceSnap!;
+    // 推定も選んだ区画も変わっていなければ描き直さない (スマートフォンでの負荷を抑える)
+    const key = `${this.selectedCell}`;
+    if (snap === before && this.ui.space.dataset.key === key && this.ui.space.childElementCount > 0) return;
+    this.ui.space.dataset.key = key;
+    const t = this.sim.time;
+    let canvas = this.ui.space.querySelector('canvas') as HTMLCanvasElement | null;
+    if (!canvas) {
+      canvas = el('canvas', { class: 'map space-map' }) as HTMLCanvasElement;
+      canvas.title = 'タップ・クリックで区画の推定の根拠を表示';
+      canvas.addEventListener('click', (e) => {
+        const r = canvas!.getBoundingClientRect();
+        const c = Math.floor(((e.clientX - r.left) / r.width) * snap.cols);
+        const row = Math.floor(((e.clientY - r.top) / r.height) * snap.rows);
+        this.selectedCell = c >= 0 && row >= 0 && c < snap.cols && row < snap.rows ? row * snap.cols + c : -1;
+        this.renderSpace(this.sim.agents[0]);
+        this.renderTruth(this.sim.agents[0]);
+      });
+    }
+    // 1 区画 = 2×2 画素。3 画素に推定の区分、左上の 1 画素に見えた面の印
+    const W = snap.cols * 2;
+    const H = snap.rows * 2;
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+    }
+    const ctx = canvas.getContext('2d')!;
+    const img = ctx.createImageData(W, H);
+    const rgb = (hex: string) => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+    const cols = SPACE_COLORS.map((c) => (c ? rgb(c) : [24, 28, 34]));
+    const put = (x: number, y: number, c: number[]) => {
+      const k = (y * W + x) * 4;
+      img.data[k] = c[0];
+      img.data[k + 1] = c[1];
+      img.data[k + 2] = c[2];
+      img.data[k + 3] = 255;
+    };
+    for (let i = 0; i < snap.cls.length; i++) {
+      const k = snap.cls[i];
+      const dim = k === 3 ? 1 : k === 0 ? 0.45 : 0.9;
+      const c = cols[k].map((v) => v * dim);
+      const x = (i % snap.cols) * 2;
+      const y = Math.floor(i / snap.cols) * 2;
+      put(x, y, c);
+      put(x + 1, y, c);
+      put(x, y + 1, c);
+      put(x + 1, y + 1, c);
+      // 見えた面: 見通せる低い面は黄、見通せない面は白に近い水色
+      if (snap.surface[i] > 0) put(x, y, snap.lowSurface[i] ? [255, 216, 79] : [200, 240, 255]);
+    }
+    ctx.putImageData(img, 0, 0);
+    const self = sb.cellOf(a.body.pos);
+    ctx.fillStyle = '#ffffff';
+    if (self >= 0) ctx.fillRect((self % snap.cols) * 2, Math.floor(self / snap.cols) * 2, 2, 2);
+    if (this.selectedCell >= 0) {
+      ctx.strokeStyle = '#ff6bd6';
+      ctx.lineWidth = 0.6;
+      ctx.strokeRect((this.selectedCell % snap.cols) * 2 - 0.5, Math.floor(this.selectedCell / snap.cols) * 2 - 0.5, 3, 3);
+    }
+    // 区分ごとの数と、足元・正面
+    const counts = Object.fromEntries(PASSABILITIES.map((p) => [p, 0])) as Record<string, number>;
+    for (const x of this.spaceAssess) counts[x.passability]++;
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    add('区分ごとの区画数', PASSABILITIES.map((p) => `${PASSABILITY_LABELS[p].replace('と推定', '')} ${counts[p]}`).join(' / '));
+    const walk = bodyCapabilities(a.profile, 'walk');
+    const front = sb.cellOf({ x: a.body.pos.x + Math.cos(a.body.heading) * 1, z: a.body.pos.z + Math.sin(a.body.heading) * 1 });
+    if (front >= 0) add('正面 1m の区画', PASSABILITY_LABELS[assessCell(sb, front, t, walk).passability]);
+    const details: HTMLElement[] = [];
+    const i = this.selectedCell;
+    if (i >= 0 && i < sb.size) {
+      const c = sb.cellCenter(i);
+      const dk = el('div', { class: 'kv' });
+      const addD = (k: string, v: string) => dk.append(el('span', {}, k), el('span', {}, v));
+      for (const mode of ['walk', 'run'] as const) {
+        const r = assessCell(sb, i, t, bodyCapabilities(a.profile, mode));
+        addD(`${MOTION_MODE_LABELS[mode]}とき`, `${PASSABILITY_LABELS[r.passability]} / コスト ${Number.isFinite(r.cost) ? r.cost.toFixed(2) : '∞'} / 確かさ ${(r.confidence * 100).toFixed(0)}%`);
+      }
+      const ev = Object.entries(SPACE_CHANNEL_LABELS)
+        .map(([ch, label]) => {
+          const v = sb.evidence(ch as keyof typeof SPACE_CHANNEL_LABELS, i, t);
+          const at = sb.lastTime(ch as keyof typeof SPACE_CHANNEL_LABELS, i);
+          return v > 0.02 ? `${label} ${(v * 100).toFixed(0)}% (${(t - at).toFixed(0)}秒前・${sb.hits[ch as keyof typeof SPACE_CHANNEL_LABELS][i]}回)` : '';
+        })
+        .filter(Boolean);
+      addD('推定の根拠 (証拠の強さ)', ev.join(' / ') || '証拠なし');
+      if (sb.evidence('surface', i, t) > 0.02) addD('見えた面', surfaceMeaning(sb.surfaceHeight[i] >= TALL ? TALL : sb.surfaceHeight[i], walk));
+      details.push(el('h3', {}, `選んだ区画 ${xz(c)} の推定`), dk);
+    }
+    const legend = el(
+      'div',
+      { class: 'legend' },
+      '水色 (淡): 通過可能と推定 / 黄: 負荷・危険あり / 青: 通過不能と推定 / 暗い: 判断できない。区画の左上の点: 見えた面 (黄 = 見通せる低い面、白 = 見通せない面)。白い四角: 現在地。マップをタップすると、その区画の推定の根拠を表示します。',
+    );
+    this.ui.space.replaceChildren(el('h3', {}, '空間の推定 (身体との関係から見た通過可能性)'), canvas, legend, kv, ...details);
   }
 
   private renderMap(a: Agent): void {

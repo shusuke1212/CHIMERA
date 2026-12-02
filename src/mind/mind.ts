@@ -15,13 +15,14 @@ import type { Percept } from './perception';
  * - r1:     研究用モデル。R0 + 探索の到着判定の修正だけ (docs/KNOWN_ISSUES.md KI-1)
  * - b1:     研究用モデル。R1 + 頭部と注意 (docs/DESIGN_BODY.md §2)。頭を正面に固定すると R1 と同一 (指紋で検査)。C 系の比較基準として凍結
  * - c1:     研究用モデル。B1 + 目的の保持と、変更・放棄の判断 (docs/DESIGN_COORDINATION.md §3)。目的の保持を外すと B1 と同一 (指紋で検査)
+ * - c2a:    研究用モデル。C1 + 空間の特徴の信念と、身体と空間の関係の評価 (§4.3)。推定・表示・観察だけで、挙動は C1 と同一 (指紋で検査)
  */
-export type MindModel = 'v0.1' | 'drives' | 'r0' | 'r1' | 'b1' | 'c1';
+export type MindModel = 'v0.1' | 'drives' | 'r0' | 'r1' | 'b1' | 'c1' | 'c2a';
 
-export const MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r0', 'r1', 'b1', 'c1'];
+export const MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r0', 'r1', 'b1', 'c1', 'c2a'];
 
 /** 画面で選べるモデル (r0 は v0.2 と同一なので出さない) */
-export const UI_MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r1', 'b1', 'c1'];
+export const UI_MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r1', 'b1', 'c1', 'c2a'];
 
 export const MIND_MODEL_LABELS: Record<MindModel, string> = {
   'v0.1': 'v0.1 エネルギー中心 (基準)',
@@ -30,9 +31,10 @@ export const MIND_MODEL_LABELS: Record<MindModel, string> = {
   r1: 'R1 v0.2 + 到着判定の修正',
   b1: 'B1 R1 + 頭部と注意',
   c1: 'C1 B1 + 目的の保持',
+  c2a: 'C2a C1 + 空間の推定 (挙動は C1 と同じ)',
 };
 
-export const MIND_MODEL_SHORT: Record<MindModel, string> = { 'v0.1': 'v0.1', drives: 'v0.2', r0: 'R0', r1: 'R1', b1: 'B1', c1: 'C1' };
+export const MIND_MODEL_SHORT: Record<MindModel, string> = { 'v0.1': 'v0.1', drives: 'v0.2', r0: 'R0', r1: 'R1', b1: 'B1', c1: 'C1', c2a: 'C2a' };
 
 /** 研究用モデルだけで使える比較条件。false にした機能を判断に使わない */
 export interface Ablation {
@@ -46,9 +48,11 @@ export interface Ablation {
   goalRetention?: boolean;
   /** (C1 のみ) false: 運動の失敗の経験を目的の評価に入れない */
   motorFailure?: boolean;
+  /** (C2a のみ) false: 空間の特徴の信念と評価を持たない (= C1) */
+  spaceBelief?: boolean;
 }
 
-export const ABLATION_KEYS = ['spatialHistory', 'sightingMemory', 'siteMemory', 'persistence', 'head', 'goalRetention', 'motorFailure'] as const;
+export const ABLATION_KEYS = ['spatialHistory', 'sightingMemory', 'siteMemory', 'persistence', 'head', 'goalRetention', 'motorFailure', 'spaceBelief'] as const;
 
 export const ABLATION_LABELS: Record<(typeof ABLATION_KEYS)[number], string> = {
   spatialHistory: '探索履歴なし',
@@ -58,12 +62,16 @@ export const ABLATION_LABELS: Record<(typeof ABLATION_KEYS)[number], string> = {
   head: '頭を正面に固定',
   goalRetention: '目的の保持なし',
   motorFailure: '運動の失敗を評価に入れない',
+  spaceBelief: '空間の推定なし',
 };
 
-export const isResearchModel = (m: MindModel): boolean => m === 'r0' || m === 'r1' || m === 'b1' || m === 'c1';
+export const isResearchModel = (m: MindModel): boolean => m === 'r0' || m === 'r1' || m === 'b1' || m === 'c1' || m === 'c2a';
 
 /** 頭部と注意を持つモデル (B1 と、その上に積む C 系) */
-export const hasHead = (m: MindModel): boolean => m === 'b1' || m === 'c1';
+export const hasHead = (m: MindModel): boolean => m === 'b1' || m === 'c1' || m === 'c2a';
+
+/** 目的を運動とは別に保持するモデル (C1 と、その上に積む C 系) */
+export const hasGoals = (m: MindModel): boolean => m === 'c1' || m === 'c2a';
 
 /** モデルと比較条件から、v0.2 系の判断処理の設定を作る */
 export function driveOptions(model: MindModel, ablation?: Ablation): DriveBrainOptions {
@@ -72,11 +80,12 @@ export function driveOptions(model: MindModel, ablation?: Ablation): DriveBrainO
     return { ...V02_OPTIONS };
   }
   if (!hasHead(model) && ablation?.head !== undefined) throw new Error(`比較条件「頭を正面に固定」は B1・C1 でのみ使えます (知能: ${model})`);
-  if (model !== 'c1' && (ablation?.goalRetention !== undefined || ablation?.motorFailure !== undefined)) {
-    throw new Error(`比較条件「目的の保持なし」「運動の失敗を評価に入れない」は C1 でのみ使えます (知能: ${model})`);
+  if (!hasGoals(model) && (ablation?.goalRetention !== undefined || ablation?.motorFailure !== undefined)) {
+    throw new Error(`比較条件「目的の保持なし」「運動の失敗を評価に入れない」は C1・C2a でのみ使えます (知能: ${model})`);
   }
+  if (model !== 'c2a' && ablation?.spaceBelief !== undefined) throw new Error(`比較条件「空間の推定なし」は C2a でのみ使えます (知能: ${model})`);
   const b1 = hasHead(model);
-  const c1 = model === 'c1';
+  const c1 = hasGoals(model);
   const base: DriveBrainOptions = {
     ...V02_OPTIONS,
     fixExploreArrival: model === 'r1' || b1,
@@ -84,6 +93,7 @@ export function driveOptions(model: MindModel, ablation?: Ablation): DriveBrainO
     headAttention: b1 && ablation?.head !== false,
     goalRetention: c1 && ablation?.goalRetention !== false,
     motorFailure: c1 && ablation?.goalRetention !== false && ablation?.motorFailure !== false,
+    spaceBelief: model === 'c2a' && ablation?.goalRetention !== false && ablation?.spaceBelief !== false,
   };
   for (const k of ['spatialHistory', 'sightingMemory', 'siteMemory', 'persistence'] as const) if (ablation?.[k] === false) base[k] = false;
   return base;

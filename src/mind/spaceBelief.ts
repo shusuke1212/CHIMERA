@@ -1,0 +1,204 @@
+import type { Vec2 } from '../core/types';
+import type { Percept } from './perception';
+
+/**
+ * (C2a) 空間の特徴の信念 (docs/DESIGN_COORDINATION.md §4.3・§4.4)。
+ *
+ * 区画ごとに、個体が知覚と運動から得た「物理的な証拠」だけを持つ。「通れる」というラベルは持たない。
+ * 通過可能性は、評価するたびに、この証拠とそのときの身体能力・運動方法から求める (src/mind/traversal.ts)。
+ * すべて個体自身の推定で、真の世界は使わない (知能は Percept だけを受け取る)。
+ *
+ * 証拠の種類 (どれも 0〜1 の強さと、最後に得た時刻。時間とともに薄れる):
+ * - surface  面がある: 奥行きの光線が当たった位置。面の高さも記録する
+ * - ray      視線が通った: 光線が面に当たらずに通り抜けた。**身体が通れる証拠ではない** (見通せるという特徴だけ)
+ * - floor    足元が見えた: 地面の高さ近くまで視線が届いた (その場所に、地面近くまで届く面が無い)
+ * - passed   身体が通った: 体の中心がその区画にあった (体は障害物と重ならないので、その場所は空いていた)
+ * - contact  接触した: 接触の知覚の方向と体の半径から求めた位置
+ * - stall    進めなかった: 速さに比べて実際の移動がとても小さかったときの、進行方向のすぐ先
+ * 接触や進めなかったことは、通過不能の確定情報ではなく証拠として扱う (評価で重みを付ける)。
+ *
+ * 区画の大きさ (初期は 0.5m) は記録方法の一部で、評価は区画の証拠を読むだけにしてある。
+ * 将来、解像度の変更や、面の位置・向きをそのまま持つ記録 (線分など) に置き換えられるようにする (§4.6 の 2)。
+ */
+export const SPACE_CHANNELS = ['surface', 'ray', 'floor', 'passed', 'contact', 'stall'] as const;
+export type SpaceChannel = (typeof SPACE_CHANNELS)[number];
+
+export const SPACE_CHANNEL_LABELS: Record<SpaceChannel, string> = {
+  surface: '面が見えた',
+  ray: '視線が通った',
+  floor: '足元が見えた',
+  passed: '身体が通った',
+  contact: '接触した',
+  stall: '進めなかった',
+};
+
+/** 1 回の観察で加わる証拠の強さと、薄れる時定数 (秒)。仮置き */
+const GAIN: Record<SpaceChannel, number> = { surface: 0.5, ray: 0.2, floor: 0.3, passed: 0.5, contact: 0.5, stall: 0.25 };
+const TAU: Record<SpaceChannel, number> = { surface: 120, ray: 60, floor: 60, passed: 120, contact: 90, stall: 60 };
+
+/** 外壁など、高さの上限が分からない面の高さとして記録する値 */
+export const TALL = 99;
+
+export class SpaceBelief {
+  readonly cols: number;
+  readonly rows: number;
+  private readonly ox: number;
+  private readonly oz: number;
+  private readonly ev: Record<SpaceChannel, Float32Array>;
+  private readonly at: Record<SpaceChannel, Float64Array>;
+  /** 面の高さの推定 (最後に見た高さ)。面の証拠が無ければ 0 */
+  readonly surfaceHeight: Float32Array;
+  /** 区画ごとに証拠が加わった回数 (表示・観察用) */
+  readonly hits: Record<SpaceChannel, Uint16Array>;
+  private prevPos: Vec2 | null = null;
+  private prevSpeed = 0;
+  private prevHeading = 0;
+
+  constructor(
+    readonly width: number,
+    readonly depth: number,
+    /** 体の半径 (自分の身体の大きさ。身体能力の記述から) */
+    private readonly radius: number,
+    readonly cellSize = 0.5,
+  ) {
+    this.cols = Math.ceil(width / cellSize);
+    this.rows = Math.ceil(depth / cellSize);
+    this.ox = -width / 2;
+    this.oz = -depth / 2;
+    const n = this.cols * this.rows;
+    this.ev = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Float32Array(n)])) as Record<SpaceChannel, Float32Array>;
+    this.at = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Float64Array(n).fill(-Infinity)])) as Record<SpaceChannel, Float64Array>;
+    this.hits = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Uint16Array(n)])) as Record<SpaceChannel, Uint16Array>;
+    this.surfaceHeight = new Float32Array(n);
+  }
+
+  get size(): number {
+    return this.cols * this.rows;
+  }
+
+  cellOf(p: Vec2): number {
+    const c = Math.floor((p.x - this.ox) / this.cellSize);
+    const r = Math.floor((p.z - this.oz) / this.cellSize);
+    if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return -1;
+    return r * this.cols + c;
+  }
+
+  cellCenter(i: number): Vec2 {
+    const c = i % this.cols;
+    const r = Math.floor(i / this.cols);
+    return { x: this.ox + (c + 0.5) * this.cellSize, z: this.oz + (r + 0.5) * this.cellSize };
+  }
+
+  /** 今の証拠の強さ (時間で薄れたもの) */
+  evidence(ch: SpaceChannel, i: number, time: number): number {
+    const t = this.at[ch][i];
+    if (t === -Infinity) return 0;
+    return this.ev[ch][i] * Math.exp(-(time - t) / TAU[ch]);
+  }
+
+  /** この区画に、どれかの証拠が一度でも付いたか (評価を省くため) */
+  touched(i: number): boolean {
+    for (const ch of SPACE_CHANNELS) if (this.at[ch][i] !== -Infinity) return true;
+    return false;
+  }
+
+  /** 最後に証拠を得た時刻 (無ければ -Infinity) */
+  lastTime(ch: SpaceChannel, i: number): number {
+    return this.at[ch][i];
+  }
+
+  private add(ch: SpaceChannel, i: number, time: number, gain = GAIN[ch]): void {
+    if (i < 0) return;
+    const cur = this.evidence(ch, i, time);
+    this.ev[ch][i] = 1 - (1 - cur) * (1 - gain);
+    this.at[ch][i] = time;
+    if (this.hits[ch][i] < 65535) this.hits[ch][i]++;
+  }
+
+  /** 反対の証拠で弱める (身体が占めた区画では、面・接触・進めなかった証拠が弱まる) */
+  private weaken(ch: SpaceChannel, i: number, time: number, factor: number): void {
+    if (i < 0 || this.at[ch][i] === -Infinity) return;
+    this.ev[ch][i] = this.evidence(ch, i, time) * factor;
+    this.at[ch][i] = time;
+  }
+
+  /** 知覚と自分の運動 (固有感覚) から更新する */
+  observe(p: Percept): void {
+    const t = p.time;
+    // 面と視線: 光線が当たった位置に「面がある」、手前の区間に「視線が通った」。
+    // 「視線が通った」は通過可能性の評価に使わない (表示・観察用) ので、負荷を抑えるため 0.2 秒ごとに記録する
+    const markRays = Math.round(p.time / p.dt) % 4 === 0;
+    if (p.surfaces) {
+      for (const r of p.surfaces.rays) {
+        const a = p.heading + r.bearing;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const end = !markRays ? 0 : r.height === null ? r.distance : r.distance - 0.1;
+        let last = -1;
+        for (let d = this.cellSize * 0.5; d < end; d += this.cellSize * 0.5) {
+          const i = this.cellOf({ x: p.pos.x + cos * d, z: p.pos.z + sin * d });
+          if (i !== last) this.add('ray', i, t);
+          last = i;
+        }
+        if (r.height !== null) {
+          const i = this.cellOf({ x: p.pos.x + cos * (r.distance + 0.05), z: p.pos.z + sin * (r.distance + 0.05) });
+          if (i >= 0) {
+            this.add('surface', i, t);
+            this.surfaceHeight[i] = Math.min(TALL, r.height);
+          }
+        }
+      }
+    }
+    // 足元が見えた区画
+    if (p.floor) {
+      const f = p.floor;
+      const cols = Math.ceil(this.width / f.cellSize);
+      for (let k = 0; k < f.cells.length; k++) {
+        if (!f.visible[k]) continue;
+        const c = f.cells[k] % cols;
+        const r = Math.floor(f.cells[k] / cols);
+        this.add('floor', this.cellOf({ x: this.ox + (c + 0.5) * f.cellSize, z: this.oz + (r + 0.5) * f.cellSize }), t);
+      }
+    }
+    // 身体が通った: 体が占めている区画 (体の中心から半径以内の区画の中心)
+    const moved = this.prevPos ? Math.hypot(p.pos.x - this.prevPos.x, p.pos.z - this.prevPos.z) : 0;
+    if (moved > 0.01 || !this.prevPos) {
+      // 体の中心がある区画だけを数える (体の円は隣の区画にもかかるが、そこに面がある部分まで「通った」ことにはならない)
+      for (const i of [this.cellOf(p.pos)]) {
+        this.add('passed', i, t);
+        for (const ch of ['surface', 'contact', 'stall'] as const) this.weaken(ch, i, t, 0.5);
+      }
+    }
+    // 接触した: 触れた方向に体の半径だけ離れた位置
+    if (p.touch?.contact && p.touch.bearing !== null) {
+      const a = p.heading + p.touch.bearing;
+      this.add('contact', this.cellOf({ x: p.pos.x + Math.cos(a) * (this.radius + 0.1), z: p.pos.z + Math.sin(a) * (this.radius + 0.1) }), t);
+    }
+    // 進めなかった: 前のステップの速さに比べて、実際の移動がとても小さい
+    if (this.prevPos && this.prevSpeed > 0.3 && moved < 0.35 * this.prevSpeed * p.dt) {
+      const a = this.prevHeading;
+      this.add('stall', this.cellOf({ x: p.pos.x + Math.cos(a) * (this.radius + 0.25), z: p.pos.z + Math.sin(a) * (this.radius + 0.25) }), t);
+    }
+    this.prevPos = p.pos;
+    this.prevSpeed = p.speed ?? 0;
+    this.prevHeading = p.heading;
+  }
+
+  /** 中心が点 p から距離 rad 以内にある区画 */
+  cellsWithin(p: Vec2, rad: number): number[] {
+    const out: number[] = [];
+    const cs = this.cellSize;
+    const c0 = Math.floor((p.x - rad - this.ox) / cs);
+    const c1 = Math.floor((p.x + rad - this.ox) / cs);
+    const r0 = Math.floor((p.z - rad - this.oz) / cs);
+    const r1 = Math.floor((p.z + rad - this.oz) / cs);
+    for (let r = Math.max(0, r0); r <= Math.min(this.rows - 1, r1); r++) {
+      for (let c = Math.max(0, c0); c <= Math.min(this.cols - 1, c1); c++) {
+        const x = this.ox + (c + 0.5) * cs;
+        const z = this.oz + (r + 0.5) * cs;
+        if ((x - p.x) ** 2 + (z - p.z) ** 2 <= rad * rad) out.push(r * this.cols + c);
+      }
+    }
+    return out;
+  }
+}
