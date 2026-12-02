@@ -44,13 +44,13 @@ if (arg('mode')) cfg.mode = arg('mode') as MindMode;
 if (arg('smell')) cfg.smell = arg('smell') === 'on';
 if (arg('mind')) {
   const m = arg('mind')!;
-  const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1', c1: 'c1', c2a: 'c2a' };
+  const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1', c1: 'c1', c2a: 'c2a', c2b1: 'c2b1', 'c2b-1': 'c2b1' };
   if (!known[m]) throw new Error(`--mind must be one of ${Object.keys(known).join(', ')}`);
   cfg.mindModel = known[m];
 }
 // 研究用モデルの比較条件: --ablate spatial,sighting,site,persistence,head,goal,motorfail (研究用モデルのみ。head は B1・C1、goal・motorfail は C1 のみ)
 if (arg('ablate')) {
-  const map: Record<string, keyof Ablation> = { spatial: 'spatialHistory', sighting: 'sightingMemory', site: 'siteMemory', persistence: 'persistence', head: 'head', goal: 'goalRetention', motorfail: 'motorFailure', space: 'spaceBelief' };
+  const map: Record<string, keyof Ablation> = { spatial: 'spatialHistory', sighting: 'sightingMemory', site: 'siteMemory', persistence: 'persistence', head: 'head', goal: 'goalRetention', motorfail: 'motorFailure', space: 'spaceBelief', episodes: 'motorEpisodes' };
   cfg.ablation = {};
   for (const k of arg('ablate')!.split(',')) {
     if (!map[k]) throw new Error(`--ablate must be a comma list of ${Object.keys(map).join(', ')}`);

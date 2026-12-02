@@ -326,6 +326,17 @@ try {
   );
   await page.screenshot({ path: `${outDir}/${label}-5-c2a.png` });
 
+  // (C2b-1) 運動の予測と結果: 運動の単位 (意図・期待・3 つの成果) と、失敗の 3 つの区別が表示される (挙動は C2a と同じ)
+  await page.getByLabel('知能').selectOption('c2b1');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(4000);
+  const c2b = await snap(page);
+  const c2bText = await page.locator('#panel').innerText();
+  check(
+    '(C2b-1) 運動の予測と結果 (意図・開始時の期待・3 つの成果) と、失敗の 3 つの区別が表示される',
+    c2b.mindModel === 'c2b1' && ['運動の予測と結果 (C2b-1)', '今の運動 (意図)', '開始時の期待', '運動の成果', '目的への寄与', '情報の成果', '失敗の 3 つの区別'].every((k) => c2bText.includes(k)),
+  );
+
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
     check('外部通信を禁止する CSP が設定されている', /default-src 'none'/.test(csp) && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp));

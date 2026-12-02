@@ -3,6 +3,7 @@ import type { Vec2 } from '../core/types';
 import type { MotorCommand } from '../body/body';
 import type { SpeciesProfile } from '../species/profiles';
 import { BeliefStore, type ObjectBelief } from './beliefs';
+import { MotorEpisodeMonitor } from './motorEpisodes';
 import { SpaceBelief } from './spaceBelief';
 import type { BrainContext } from './brain';
 import {
@@ -103,6 +104,8 @@ export class GoalBrain extends DriveBrain {
   readonly beliefs: BeliefStore;
   /** (C2a) 空間の特徴の信念。C2a のときだけ持つ。行動選択・運動には使わない */
   readonly space: SpaceBelief | null = null;
+  /** (C2b-1) 運動の単位の観察。C2b-1 のときだけ持つ。判断には使わない */
+  readonly episodes: MotorEpisodeMonitor | null = null;
   goal: Goal | null = null;
   /** 終わった目的 (観察用。直近のみ) */
   readonly goalHistory: GoalRecord[] = [];
@@ -117,6 +120,7 @@ export class GoalBrain extends DriveBrain {
     super(profile, learner, world, energy01, options);
     this.beliefs = new BeliefStore(profile.mind.workingMemorySeconds, profile.senses.noise, profile.senses.visionRange, profile.body.radius + EAT_REACH);
     if (options.spaceBelief) this.space = new SpaceBelief(world.width, world.depth, profile.body.radius);
+    if (options.motorEpisodes && this.space) this.episodes = new MotorEpisodeMonitor(this.space, profile);
   }
 
   /** (C2a) 知覚に、細かい奥行きと足元の区画を入れてほしいか */
@@ -131,6 +135,7 @@ export class GoalBrain extends DriveBrain {
   }
 
   override finish(): void {
+    this.episodes?.finish();
     if (this.goal && this.lastPercept) this.endGoal(this.lastPercept.time, 'trial-end');
     super.finish();
   }
@@ -173,7 +178,14 @@ export class GoalBrain extends DriveBrain {
     } else if (p.time >= this.nextReevaluate && p.time - cur.start >= DRIVE_SELECTION.minDuration) {
       this.reevaluate(p, ctx);
     }
-    return this.finishMotor(this.actC1(this.current!, p), p);
+    const motor = this.finishMotor(this.actC1(this.current!, p), p);
+    // (C2b-1) 運動の単位を記録する (乱数を使わず、判断には使わない)
+    if (this.episodes) {
+      const g = this.goal;
+      const tgt = g?.kind === 'approach' ? this.beliefs.get(g.objectId)?.pos ?? null : this.current?.target ?? null;
+      this.episodes.observe(p, this.current, this.current?.id ?? null, motor, g ? { kind: g.kind, objectId: g.objectId } : null, tgt);
+    }
+    return motor;
   }
 
   // ---------- 評価 ----------

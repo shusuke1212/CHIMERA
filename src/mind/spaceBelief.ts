@@ -50,6 +50,8 @@ export class SpaceBelief {
   readonly surfaceHeight: Float32Array;
   /** 区画ごとに証拠が加わった回数 (表示・観察用) */
   readonly hits: Record<SpaceChannel, Uint16Array>;
+  /** 一度でも証拠が付いた区画の数 (観察用) */
+  touchedCount = 0;
   private prevPos: Vec2 | null = null;
   private prevSpeed = 0;
   private prevHeading = 0;
@@ -102,6 +104,12 @@ export class SpaceBelief {
     return false;
   }
 
+  /** 時刻 since より後に、どれかの証拠が加わったか */
+  updatedSince(i: number, since: number): boolean {
+    for (const ch of SPACE_CHANNELS) if (this.at[ch][i] > since) return true;
+    return false;
+  }
+
   /** 最後に証拠を得た時刻 (無ければ -Infinity) */
   lastTime(ch: SpaceChannel, i: number): number {
     return this.at[ch][i];
@@ -109,6 +117,7 @@ export class SpaceBelief {
 
   private add(ch: SpaceChannel, i: number, time: number, gain = GAIN[ch]): void {
     if (i < 0) return;
+    if (!this.touched(i)) this.touchedCount++;
     const cur = this.evidence(ch, i, time);
     this.ev[ch][i] = 1 - (1 - cur) * (1 - gain);
     this.at[ch][i] = time;

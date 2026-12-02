@@ -8,6 +8,7 @@ import type { Percept } from '../mind/perception';
 import type { GazeSummary } from './gaze';
 import type { GoalSummary } from './goals';
 import type { SpaceSummary } from './space';
+import type { EpisodeSummary } from './episodes';
 import type { RelationSummary } from './relations';
 
 
@@ -87,6 +88,8 @@ export interface ObservationSummary {
   goals?: GoalSummary;
   /** (C2a) 空間の推定と真の地形の比較 (C2a のみ。観察側) */
   space?: SpaceSummary;
+  /** (C2b-1) 運動の単位の期待・結果・3 つの成果のまとめと、物理的な運動不能 (C2b-1 のみ) */
+  episodes?: EpisodeSummary;
 }
 
 const FOOD_ACTIONS: OptionId[] = ['eat_visible', 'recall_food', 'forage_site', 'follow_scent'];
