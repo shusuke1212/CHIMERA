@@ -236,6 +236,7 @@ try {
   check('旧知能と新知能の比較表が表示される', ['v0.1 (基準)', 'R1', '時間: 見回す', '時間: 休む', '行動の終わり方'].every((k) => cmpText.includes(k)));
   check('(B1) 比較表に B1 と頭を固定した B1 の列・視線の指標がある', ['B1 頭固定', '視線の切り替え (毎分)', '正面以外で見つけたターゲットへの選択'].every((k) => cmpText.includes(k)));
   check('(C1) 比較表に C1 の列と目的の指標がある', ['C1', '接近の対象の往復', '(C1) 目的: 達成 / 変更 / 放棄 / 反射'].every((k) => cmpText.includes(k)));
+  check('比較表に、重複のない身体の行き詰まり判定の回数がある (KI-3)', cmpText.includes('身体の行き詰まり判定が立った回数'));
   await page.screenshot({ path: `${outDir}/${label}-3-v02.png` });
 
   // 8. 実験データの保存 (ビルド情報・実験日時・シード・条件) と読込
@@ -306,6 +307,24 @@ try {
   await click(page, '▶ 開始');
   await page.waitForTimeout(500);
   check('(C1) 「目的の保持なし」を選べる', (await page.locator('#viewport').innerText()).includes('目的の保持なし'));
+
+  // (C2a) 空間の推定: 区分のマップ・区画の根拠・真の地形との比較が表示される (挙動は C1 と同じ)
+  await page.getByLabel('目的の保持なし (C1 の比較条件。B1 と同じ)').uncheck();
+  await page.getByLabel('知能').selectOption('c2a');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(3000);
+  const c2 = await snap(page);
+  const spaceMap = page.locator('canvas.space-map');
+  await spaceMap.scrollIntoViewIfNeeded();
+  const mb = await spaceMap.boundingBox();
+  if (mb) await page.mouse.click(mb.x + mb.width * 0.5, mb.y + mb.height * (11.9 / 30));
+  await page.waitForTimeout(300);
+  const c2Text = await page.locator('#panel').innerText();
+  check(
+    '(C2a) C2a の知能で、空間の推定 (区分・区画の根拠) と、真の地形との比較が表示される',
+    c2.mindModel === 'c2a' && ['空間の推定 (身体との関係から見た通過可能性)', '区分ごとの区画数', '推定の根拠', '空間の推定の当たり外れ'].every((k) => c2Text.includes(k)),
+  );
+  await page.screenshot({ path: `${outDir}/${label}-5-c2a.png` });
 
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');

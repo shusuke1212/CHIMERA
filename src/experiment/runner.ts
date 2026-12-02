@@ -6,6 +6,7 @@ import { ABLATION_KEYS, MIND_MODELS, driveOptions, type Ablation, type MindModel
 import { OPTION_IDS } from '../mind/options';
 import { END_REASONS } from '../sim/observer';
 import { GOAL_OUTCOMES } from '../mind/goalBrain';
+import { PASSABILITIES } from '../mind/traversal';
 import { APPROACH_OUTCOMES } from '../sim/relations';
 import { Simulation, type AgentTrialMetrics, type MindStore, type TrialMetrics } from '../sim/simulation';
 import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
@@ -270,6 +271,12 @@ function observationCells(o: AgentTrialMetrics['observation']): string[] {
   ];
 }
 
+function spaceCells(s: NonNullable<AgentTrialMetrics['observation']>['space']): string[] {
+  if (!s) return Array(PASSABILITIES.length + 5).fill('');
+  const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
+  return [...PASSABILITIES.map((p) => String(s.counts[p])), n(s.falseBlockedShare), n(s.falsePassableShare), n(s.lowObstacleBlockedShare), n(s.lowObstacleUnknownShare), s.coveredShare.toFixed(4)];
+}
+
 function goalCells(g: NonNullable<AgentTrialMetrics['observation']>['goals']): string[] {
   const n = (x: number | null) => (x === null ? '' : x.toFixed(4));
   const head = g ? [g.targetSwitches, g.targetFlipBacks, g.lostTargets, g.lostThenEaten].map(String) : ['', '', '', ''];
@@ -338,6 +345,10 @@ export function toCSV(result: ExperimentResult): string {
     // v0.2.0-dev.8 で末尾に追加 (C1 目的と接近の観察。接近の連続性は v0.2 系の知能、目的の列は C1 のみ値が入る)
     'approach_target_switches', 'approach_target_flipbacks', 'approach_lost', 'approach_lost_then_eaten',
     'approach_goals', ...GOAL_OUTCOMES.map((o) => `goal_${o.replace('-', '_')}`), 'motor_restarts', 'approach_goal_mean_s', 'approach_goal_unseen_share',
+    // v0.2.0-dev.9 で末尾に追加。body_stuck_events: 身体の行き詰まり判定が新たに立った回数 (end_stuck は重複を含む。KI-3)。
+    // space_*: C2a の空間の推定 (試行の終わりの区分ごとの区画数と、真の地形との比較)。C2a のみ値が入る
+    'body_stuck_events', ...PASSABILITIES.map((p) => `space_${p}`), 'space_false_blocked', 'space_false_passable',
+    'space_low_wall_blocked', 'space_low_wall_unknown', 'space_covered',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -354,6 +365,8 @@ export function toCSV(result: ExperimentResult): string {
         ...relationCells(a.observation?.relations),
         ...gazeCells(a.observation?.gaze),
         ...goalCells(a.observation?.goals),
+        a.observation?.bodyStuckEvents === undefined ? '' : String(a.observation.bodyStuckEvents),
+        ...spaceCells(a.observation?.space),
       ].join(','),
     ),
   );

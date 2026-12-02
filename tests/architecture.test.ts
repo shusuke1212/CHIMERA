@@ -27,7 +27,7 @@ describe('architecture', () => {
   });
 
   it('decision, memory and learning never read the World (only Percept)', () => {
-    for (const f of ['mind/brain.ts', 'mind/memory.ts', 'mind/learner.ts', 'mind/options.ts', 'mind/drives.ts', 'mind/driveBrain.ts', 'mind/mind.ts', 'mind/attention.ts', 'mind/spatialKnowledge.ts']) {
+    for (const f of ['mind/brain.ts', 'mind/memory.ts', 'mind/learner.ts', 'mind/options.ts', 'mind/drives.ts', 'mind/driveBrain.ts', 'mind/mind.ts', 'mind/attention.ts', 'mind/spatialKnowledge.ts', 'mind/beliefs.ts', 'mind/goalBrain.ts', 'mind/spaceBelief.ts', 'mind/traversal.ts']) {
       expect(imports(f).filter((i) => i.includes('world')), f).toEqual([]);
     }
   });

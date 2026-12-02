@@ -9,10 +9,11 @@ import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
 import { OPTION_IDS, type OptionId } from '../mind/options';
-import { depthRays, groundView, inView, perceive, type OtherAgentView, type Percept } from '../mind/perception';
+import { depthRays, groundView, inView, perceive, surfaceScan, type OtherAgentView, type Percept } from '../mind/perception';
 import type { SpeciesProfile } from '../species/profiles';
 import { GazeObserver } from '../sim/gaze';
 import { GoalObserver } from '../sim/goals';
+import { SpaceObserver } from '../sim/space';
 import { ActionObserver, type EndReason } from '../sim/observer';
 import { RelationObserver } from '../sim/relations';
 import type { World } from '../world/world';
@@ -48,6 +49,8 @@ export type AgentEvent =
   | { type: 'action-end'; agentId: string; action: OptionId; reason: EndReason; duration: number; moving: number; motive?: string };
 
 const EAT_REACH = 0.4;
+/** (C2a) 足元の区画を細かく見る距離 (m) */
+const FLOOR_RANGE = 6;
 /** 報酬 = エネルギー変化量 (最大値で正規化) × このスケール */
 const REWARD_SCALE = 10;
 
@@ -66,6 +69,8 @@ export class Agent {
   readonly gaze: GazeObserver;
   /** (C1) 目的と接近の観察 (判断には影響しない) */
   readonly goals: GoalObserver;
+  /** (C2a) 空間の推定の観察 (真の地形と比べる観察側。判断には影響しない) */
+  readonly space: SpaceObserver;
   energy: number;
   alive = true;
   readonly stats: AgentStats = { foodEaten: 0, firstFoodTime: null, deathTime: null };
@@ -101,6 +106,7 @@ export class Agent {
     this.relations = new RelationObserver(this.brain, profile.senses, profile.body.radius);
     this.gaze = new GazeObserver(this.brain, profile);
     this.goals = new GoalObserver(this.brain);
+    this.space = new SpaceObserver(this.brain, profile);
   }
 
   get species(): Species {
@@ -142,6 +148,12 @@ export class Agent {
       // 地面の区画は 0.1 秒ごと (2 ステップに 1 回) に更新する (描画のない負荷を抑えるため。視線の切り替えは 0.4 秒以上の間隔)
       ground: this.brain instanceof DriveBrain && this.brain.wantsGround && Math.round(time / dt) % 2 === 0 ? groundView(self, senses, world) : undefined,
     };
+    // (C2a) 空間の特徴の信念のための、細かい奥行き (毎ステップ) と足元の区画 (0.5m、0.1 秒ごと)
+    if (this.brain instanceof GoalBrain && this.brain.wantsSpace) {
+      percept.surfaces = surfaceScan(self, senses, world);
+      // 足元は近く (6m 以内) だけを細かく、0.2 秒ごとに見る (遠くの地面は B1 の 1m の区画で見ている)
+      if (Math.round(time / dt) % 4 === 1) percept.floor = groundView(self, senses, world, 0.5, FLOOR_RANGE);
+    }
 
     const cmd = this.brain.decide(percept, {
       canSee: (p) => inView(self, senses, world, p),
@@ -161,7 +173,7 @@ export class Agent {
     if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
     this.body.step(dt, world);
-    this.observer.afterMove(dt, this.body.lastStepDistance);
+    this.observer.afterMove(dt, this.body.lastStepDistance, this.body.stuck);
     this.gaze.afterMove(dt, this.body);
 
     const before = this.energy;

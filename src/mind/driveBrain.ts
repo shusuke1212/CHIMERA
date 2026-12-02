@@ -117,6 +117,8 @@ export interface DriveBrainOptions {
   goalRetention: boolean;
   /** (C1) 運動の失敗 (行き詰まり・時間切れ) の経験を目的の評価に入れる */
   motorFailure: boolean;
+  /** (C2a) 空間の特徴の信念を持ち、身体と空間の関係を評価する (観察・表示だけで、判断には使わない) */
+  spaceBelief: boolean;
 }
 
 export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
@@ -129,6 +131,7 @@ export const V02_OPTIONS: Readonly<DriveBrainOptions> = Object.freeze({
   headAttention: false,
   goalRetention: false,
   motorFailure: false,
+  spaceBelief: false,
 });
 
 /** 探索の到着とみなす距離 (R1)。行動の実行で停止を命じる距離と同じにする */

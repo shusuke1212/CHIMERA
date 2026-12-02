@@ -14,7 +14,28 @@ export interface Layers {
   vision: boolean;
   trail: boolean;
   follow: boolean;
+  /** (C2a) 動物の認識: 空間の推定 (通過可能性と、見えた面) */
+  space: boolean;
 }
+
+/**
+ * (C2a) 空間の推定の表示用スナップショット (動物の認識)。画面側 (src/ui/app.ts) が個体の信念と評価から作る。
+ * cls: 0 通過可能と推定 / 1 負荷・危険あり / 2 通過不能と推定 / 3 判断できない
+ * surface: 面の証拠がある区画の推定の高さ (無ければ 0)。lowSurface: 目の高さより低い (見通せる) 面か
+ */
+export interface SpaceSnapshot {
+  cols: number;
+  rows: number;
+  cellSize: number;
+  ox: number;
+  oz: number;
+  cls: Uint8Array;
+  surface: Float32Array;
+  lowSurface: Uint8Array;
+}
+
+/** 空間の推定の色 (動物の認識の系統: 水色・黄・青)。真の世界の橙とは混ぜない */
+export const SPACE_COLORS = ['#4fd8ff', '#ffd84f', '#3a5bff', ''] as const;
 
 const COLOR_SEEN = 0x4fd8ff;
 const COLOR_REMEMBERED = 0xffd84f;
@@ -43,6 +64,9 @@ export class SceneView {
   private sightLines: THREE.LineSegments;
   private trail: THREE.Line;
   private lastFollow: THREE.Vector3 | null = null;
+  private spaceTiles: THREE.InstancedMesh | null = null;
+  private spaceBars: THREE.InstancedMesh | null = null;
+  private spaceShown: SpaceSnapshot | null = null;
 
   constructor(private readonly container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -182,6 +206,60 @@ export class SceneView {
       const mesh = createAgentMesh(a.species);
       this.scene.add(mesh.root);
       this.agentMeshes.set(a.id, mesh);
+    }
+  }
+
+  /**
+   * (C2a) 空間の推定を床面に描く (通過可能性の色と、見えた面の柱)。snapshot が変わったときだけ描き直す。
+   * すべて動物の認識で、真の地形ではない。
+   */
+  setSpace(snap: SpaceSnapshot | null, visible: boolean): void {
+    const show = !!snap && visible;
+    if (this.spaceTiles) this.spaceTiles.visible = show;
+    if (this.spaceBars) this.spaceBars.visible = show;
+    if (!snap || !show || snap === this.spaceShown) return;
+    this.spaceShown = snap;
+    const n = snap.cols * snap.rows;
+    if (!this.spaceTiles || this.spaceTiles.instanceMatrix.count !== n) {
+      for (const m of [this.spaceTiles, this.spaceBars]) {
+        if (m) {
+          this.scene.remove(m);
+          m.geometry.dispose();
+        }
+      }
+      const tileGeo = new THREE.PlaneGeometry(snap.cellSize * 0.92, snap.cellSize * 0.92).rotateX(-Math.PI / 2);
+      this.spaceTiles = new THREE.InstancedMesh(tileGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.32, depthWrite: false }), n);
+      const barGeo = new THREE.BoxGeometry(snap.cellSize * 0.35, 1, snap.cellSize * 0.35).translate(0, 0.5, 0);
+      this.spaceBars = new THREE.InstancedMesh(barGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.7 }), n);
+      this.scene.add(this.spaceTiles, this.spaceBars);
+    }
+    const m = new THREE.Matrix4();
+    const color = new THREE.Color();
+    // 描く区画だけを前から詰めて並べ、描く数 (count) を絞る (判断できない区画・面の無い区画は描かない)
+    let nt = 0;
+    let nb = 0;
+    for (let i = 0; i < n; i++) {
+      const x = snap.ox + ((i % snap.cols) + 0.5) * snap.cellSize;
+      const z = snap.oz + (Math.floor(i / snap.cols) + 0.5) * snap.cellSize;
+      const k = snap.cls[i];
+      if (k !== 3) {
+        this.spaceTiles!.setMatrixAt(nt, m.makeTranslation(x, 0.025, z));
+        this.spaceTiles!.setColorAt(nt, color.set(SPACE_COLORS[k]));
+        nt++;
+      }
+      const h = snap.surface[i];
+      if (h > 0) {
+        // 柱の高さ = 推定した面の高さ (外壁などは 1.2m で打ち切る)。見通せる低い面は黄、見通せない面は水色
+        this.spaceBars!.setMatrixAt(nb, m.makeScale(1, Math.min(h, 1.2), 1).setPosition(x, 0, z));
+        this.spaceBars!.setColorAt(nb, color.set(snap.lowSurface[i] ? '#ffd84f' : '#9fe6ff'));
+        nb++;
+      }
+    }
+    this.spaceTiles!.count = nt;
+    this.spaceBars!.count = nb;
+    for (const mesh of [this.spaceTiles!, this.spaceBars!]) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
   }
 

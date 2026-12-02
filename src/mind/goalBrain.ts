@@ -3,6 +3,7 @@ import type { Vec2 } from '../core/types';
 import type { MotorCommand } from '../body/body';
 import type { SpeciesProfile } from '../species/profiles';
 import { BeliefStore, type ObjectBelief } from './beliefs';
+import { SpaceBelief } from './spaceBelief';
 import type { BrainContext } from './brain';
 import {
   DRIVE_SELECTION,
@@ -100,6 +101,8 @@ const isApproach = (id: OptionId) => id === 'eat_visible' || id === 'recall_food
 
 export class GoalBrain extends DriveBrain {
   readonly beliefs: BeliefStore;
+  /** (C2a) 空間の特徴の信念。C2a のときだけ持つ。行動選択・運動には使わない */
+  readonly space: SpaceBelief | null = null;
   goal: Goal | null = null;
   /** 終わった目的 (観察用。直近のみ) */
   readonly goalHistory: GoalRecord[] = [];
@@ -113,6 +116,12 @@ export class GoalBrain extends DriveBrain {
   constructor(profile: SpeciesProfile, learner: QLearner, world: { width: number; depth: number }, energy01: number, options: Readonly<DriveBrainOptions>) {
     super(profile, learner, world, energy01, options);
     this.beliefs = new BeliefStore(profile.mind.workingMemorySeconds, profile.senses.noise, profile.senses.visionRange, profile.body.radius + EAT_REACH);
+    if (options.spaceBelief) this.space = new SpaceBelief(world.width, world.depth, profile.body.radius);
+  }
+
+  /** (C2a) 知覚に、細かい奥行きと足元の区画を入れてほしいか */
+  get wantsSpace(): boolean {
+    return this.space !== null;
   }
 
   override onAte(pos: Vec2, foodId: string, time: number): void {
@@ -131,6 +140,8 @@ export class GoalBrain extends DriveBrain {
     this.updateDrives(p);
     this.memory.observe(p, ctx.canSee);
     this.beliefs.observe(p, ctx.canSee);
+    // (C2a) 空間の特徴の信念を更新する (乱数を使わず、判断には使わない)
+    this.space?.observe(p);
 
     const cur = this.current;
     const g = this.goal;

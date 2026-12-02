@@ -67,6 +67,27 @@ export interface Percept {
   speed?: number;
   /** (B1) 視線の先の地面の区画。B1 の知能 (空間の知識) が求めたときだけ入る */
   ground?: GroundView;
+  /** (C2a) 視野の中を細かく見た奥行き (面の位置と高さ)。C2a の知能 (空間の特徴の信念) が求めたときだけ入る */
+  surfaces?: SurfaceScan;
+  /** (C2a) 足元 (地面) が見えた区画 (0.5m)。C2a の知能が求めたときだけ入る */
+  floor?: GroundView;
+}
+
+/**
+ * (C2a) 視野の中を細かく見た奥行き。光線ごとに、最初に当たる面までの距離と、その面の高さ。
+ * 「面に当たらなかった」は、その線の上に視線を遮る面が見つからなかったことだけを表し、身体が通れることを表さない。
+ */
+export interface SurfaceScan {
+  /** 視認距離 (光線の長さ) */
+  range: number;
+  rays: {
+    /** 体の向きに対する相対角 (rad) */
+    bearing: number;
+    /** 最初に当たる面までの距離。面が無ければ range */
+    distance: number;
+    /** 当たった面の高さ (m)。外壁は Infinity。面に当たらなければ null */
+    height: number | null;
+  }[];
 }
 
 /**
@@ -131,10 +152,25 @@ export function depthRays(self: SelfView, senses: SenseParams, world: World, ray
   return out;
 }
 
-/** (B1) 視線の先の地面の区画 (乱数を使わない)。cellSize は空間の知識の区画の大きさ */
-export function groundView(self: SelfView, senses: SenseParams, world: World, cellSize = 1): GroundView {
-  const out: GroundView = { cellSize, cells: [], distances: [], visible: [] };
+/** (C2a) 視野の中を細かく見た奥行き (乱数を使わない。距離と高さは正確な値で、ノイズは未導入) */
+export function surfaceScan(self: SelfView, senses: SenseParams, world: World, rays = 41): SurfaceScan {
+  const fov = (senses.fovDeg * Math.PI) / 180;
+  const head = self.gaze === undefined ? 0 : wrapAngle(self.gaze - self.heading);
   const R = senses.visionRange;
+  const out: SurfaceScan = { range: R, rays: [] };
+  for (let i = 0; i < rays; i++) {
+    const bearing = head - fov / 2 + (fov * i) / (rays - 1);
+    const s = world.firstSurface(self.pos, self.heading + bearing, R);
+    const hit = s.distance < R - 1e-6;
+    out.rays.push({ bearing, distance: s.distance, height: !hit ? null : s.height === null ? Infinity : s.height });
+  }
+  return out;
+}
+
+/** (B1) 視線の先の地面の区画 (乱数を使わない)。cellSize は空間の知識の区画の大きさ */
+export function groundView(self: SelfView, senses: SenseParams, world: World, cellSize = 1, maxRange = Infinity): GroundView {
+  const out: GroundView = { cellSize, cells: [], distances: [], visible: [] };
+  const R = Math.min(senses.visionRange, maxRange);
   const cosHalf = Math.cos(((senses.fovDeg / 2) * Math.PI) / 180);
   const gaze = self.gaze ?? self.heading;
   const gx = Math.cos(gaze);
