@@ -14,6 +14,7 @@ import { getScenario, type Scenario } from './scenarios';
 import { DEFAULT_PHYSIOLOGY, type PhysiologyCondition } from '../species/profiles';
 import { TIME_BINS, type OnsetSummary } from '../sim/survey';
 import type { AfSummary } from '../mind/afBrain';
+import { AFR_ENDS, AFR_STOPS, type AfrSummary } from '../mind/afrBrain';
 
 /** 保存ファイルの形式バージョン (アプリのバージョンと同じ値を書く。読込時は参照しない) */
 export const CHIMERA_VERSION = APP_VERSION;
@@ -291,6 +292,7 @@ function surveyCells(a: AgentTrialMetrics): string[] {
     n(s?.turnRate), s?.swayReversals === undefined ? '' : String(s.swayReversals), s?.placeRevisits === undefined ? '' : String(s.placeRevisits),
     ...(s?.bins ? s.bins.flatMap((b) => [String(b.newCells), String(b.revisits), n(b.distance, 2), n(b.rest, 2)]) : Array(TIME_BIN_COLUMNS.length).fill('')),
     ...afCells(a.af),
+    ...afrCells(a.afr),
   ];
 }
 
@@ -309,6 +311,35 @@ function afCells(af: AfSummary | undefined): string[] {
     af.infoGainKnown.toFixed(2),
     n(af.restInfoNovel),
     n(af.restInfoKnown),
+  ];
+}
+
+const AFR_REASONS = ['info', 'eat', 'inst', 'rest', 'none'] as const;
+const AFR_COLUMNS = [
+  ...AFR_REASONS.map((k) => `afr_reason_${k}`),
+  ...AFR_STOPS.map((k) => `afr_stop_${k}`),
+  ...AFR_ENDS.map((k) => `afr_end_${k}`),
+  'afr_pred_cells', 'afr_real_cells', 'afr_pred_dist', 'afr_real_dist',
+  'afr_cell_ratio_move', 'afr_cell_ratio_stand', 'afr_energy_scale',
+  'afr_determined', 'afr_structure_changes', 'afr_food_gone', 'afr_foods_found', 'afr_ate',
+  'afr_vol_structure', 'afr_vol_food', 'afr_food_find', 'afr_food_gain', 'afr_mean_t_move', 'afr_mean_t_rest',
+  // (v0.2.0-dev.16) 情報の予測と発見の見込みの方式、発見の経験 (識別できる条件で見た区画・確認できなかった区画・届いた数・届く見込み)
+  'afr_info_model', 'afr_find_model', 'afr_searched', 'afr_unconfirmed', 'afr_reached', 'afr_reach_rate',
+];
+
+function afrCells(s: AfrSummary | undefined): string[] {
+  if (!s) return Array(AFR_COLUMNS.length).fill('');
+  const n = (x: number | null, d = 4) => (x === null ? '' : x.toFixed(d));
+  return [
+    ...AFR_REASONS.map((k) => String(s.reasons[k])),
+    ...AFR_STOPS.map((k) => String(s.stops[k])),
+    ...AFR_ENDS.map((k) => String(s.ends[k])),
+    s.predCells.toFixed(1), s.realCells.toFixed(1), s.predDist.toFixed(2), s.realDist.toFixed(2),
+    n(s.cellRatio.move, 3), n(s.cellRatio.stand, 3), n(s.energyScale, 3),
+    String(s.determined), String(s.structureChanges), String(s.foodGone), String(s.foodsFound), String(s.ate),
+    s.volatility.structure.toExponential(3), s.volatility.food.toExponential(3), s.foodFind.toExponential(3), n(s.foodGain, 3),
+    n(s.meanT.move, 2), n(s.meanT.rest, 2),
+    s.infoModel, s.findModel, String(s.searched), String(s.unconfirmed), String(s.reached), n(s.reachRate, 3),
   ];
 }
 
@@ -435,6 +466,10 @@ export function toCSV(result: ExperimentResult): string {
     ...TIME_BIN_COLUMNS,
     ...AF_KINDS.map((k) => `af_${k}_s`), ...AF_CHANGES.map((r) => `af_change_${r}`), 'af_adjustments',
     'af_info_novel', 'af_info_known', 'af_rest_info_novel', 'af_rest_info_known',
+    // v0.2.0-dev.15 で末尾に追加 (afr のみ)。af_* も afr で埋まる (af_info_* は B1 の空間の知識の値で、afr の判断には使わない)。
+    // afr_reason_*: 選んだ時点の主な理由、afr_stop_*: 止まる・休むを選んだ理由、afr_end_*: 実際の終わり方、pred/real: 予測と結果 (分かった区画・距離)、
+    // 補正の値・変化の検出・変わりやすさの推定 (1/秒)・食べ物を見つける見込み (区画あたり)・食べ物 1 個のエネルギーの見込み・選んだ行動の見込み時間の平均
+    ...AFR_COLUMNS,
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>

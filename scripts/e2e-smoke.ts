@@ -370,6 +370,19 @@ try {
     af3.mindModel === 'af3' && af3.time > 0 && ['行動の候補と評価 (AF-3', '確かに進める距離 / 実現可能性', '情報の見込み 未知 / 既知', '身体命令', '継続性', '最後の変更', '体の向きの変化'].every((k) => af3Text.includes(k)),
   );
   await page.screenshot({ path: `${outDir}/${label}-8-af3.png` });
+  // (afr) 研究用モデル afr を選んで動かせる。内部状態のずれ・項ごとの見込み・選んだ時点の理由・食べ物の記憶が表示される (P1 のまま)
+  await page.getByLabel('知能').selectOption('afr');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(4000);
+  const afr = await snap(page);
+  const afrText = await page.locator('#panel').innerText();
+  check(
+    '(afr) afr の知能に切り替えて動き、内部状態のずれ・候補の項ごとの見込み・選んだ時点の理由・予測の補正・食べ物の記憶・存在と発見と到達の見込みが表示される',
+    afr.mindModel === 'afr' &&
+      afr.time > 0 &&
+      ['行動の候補と評価 (afr', '内部状態のずれ (設定値から)', '選んだ時点の理由', '予測の補正 (同じ試行の中だけ)', '空腹のための情報', '食べ物の記憶 (存在と到達可能性を分ける)', '身体命令', '食べ物の存在の見込み (経験から)', '見つけた食べ物に届く見込み (経験から)', '選んだ行動で、まだ見ていない所に食べ物を見つける見込み'].every((k) => afrText.includes(k)),
+  );
+  await page.screenshot({ path: `${outDir}/${label}-8b-afr.png` });
   await page.getByLabel('知能').selectOption('random');
   await click(page, '▶ 開始');
   await page.waitForTimeout(1500);

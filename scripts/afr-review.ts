@@ -1,0 +1,492 @@
+/**
+ * 研究用モデル afr の検証 (docs/DESIGN_AFR.md §8・§11)。観察だけで、モデルの値は変えない (感度の確認は AFR の値を一時的に変える)。
+ * 使い方:
+ *   npx tsx scripts/afr-review.ts compare <施設> [試行数=5]   モデルの比較 (サル型・ネコ型 × P0・P1 × afr・af3・c2b1・random)
+ *   npx tsx scripts/afr-review.ts reasons <施設> [試行数=5]   afr の選んだ理由・止まった理由・終わり方・予測と結果
+ *   npx tsx scripts/afr-review.ts sensitivity <施設> [試行数=3] 仮置きの値への依存 (サル型・P1)
+ *   npx tsx scripts/afr-review.ts detail <施設> [試行数=5]      afr の行動ごとの確認 (認識と行動の矛盾・負担を伴う行動・項の支配・時間の経過)
+ *   (dev.16、§14)
+ *   npx tsx scripts/afr-review.ts stages <施設> [試行数=5]      修正の段階の比較 (v1 = dev.15 / A = 情報の予測だけ / B = 発見の見込みだけ / C = 両方)
+ *   npx tsx scripts/afr-review.ts info <施設> [試行数=3]        情報の予測の検証: 予測した区画が実際に足元の見える区画か (観察者が真の世界で確かめる)、死角とした区画、予測と結果
+ *   npx tsx scripts/afr-review.ts wall - -                      情報の予測の検証: 1 枚の中くらいの壁の前 (微小な移動 / 壁の端を越える移動)
+ *   npx tsx scripts/afr-review.ts timeline <施設> [シード=1]    発見の見込みの時系列 (空腹・エネルギー・疲労・存在の見込み・発見の見込み・経験・行動と理由)
+ *   npx tsx scripts/afr-review.ts load <施設> [試行数=3]        処理負荷の内訳と、候補の評価が選択にどれだけ関わったか (単独で実行する)
+ *   npx tsx scripts/afr-review.ts stall <施設> [試行数=2]       移動の命令中に動けていない時間 (運動の失敗が信念に返らない問題、§14.8)
+ * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
+ */
+import { DEFAULT_CONFIG, createSimulation, runExperiment, type ExperimentConfig } from '../src/experiment/runner';
+import { AFR, AFR_ENDS, AFR_STOPS, AfrBrain, type AfrSummary, type AfrTerm } from '../src/mind/afrBrain';
+import { assessCell, bodyCapabilities } from '../src/mind/traversal';
+import type { MindModel } from '../src/mind/mind';
+import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
+
+const [mode, scenarioId, nArg] = process.argv.slice(2);
+/** 修正の段階 (§14.4): [情報の予測, 発見の見込み] */
+const STAGES = { v1: ['v1', 'v1'], A: ['sightline', 'v1'], B: ['v1', 'searched'], C: ['sightline', 'searched'] } as const;
+type Stage = keyof typeof STAGES;
+function setStage(st: Stage): void {
+  AFR.infoModel = STAGES[st][0];
+  AFR.findModel = STAGES[st][1];
+}
+setStage((process.env.AFR_STAGE as Stage | undefined) ?? 'C');
+const N = Number(nArg ?? (mode === 'sensitivity' ? 3 : 5));
+const phys = (id: string) => ({ ...PHYSIOLOGY_CONDITIONS.find((x) => x.id === id)! });
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
+const f = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : '—');
+
+function run(cfg: Partial<ExperimentConfig>) {
+  const t0 = performance.now();
+  const r = runExperiment({ ...DEFAULT_CONFIG, scenarioId, trials: N, seed: 1, ...cfg });
+  const steps = r.trials.reduce((s, t) => s + t.agents[0].survivalTime * 20, 0);
+  return { agents: r.trials.map((t) => t.agents[0]), msPerStep: (performance.now() - t0) / steps };
+}
+
+function row(label: string, cfg: Partial<ExperimentConfig>) {
+  const { agents: a, msPerStep } = run(cfg);
+  const share = (k: 'rest' | 'move') =>
+    mean(
+      a.map((x) => {
+        const t = x.af?.time;
+        if (t) return (k === 'rest' ? t.rest : t.move + t.back) / x.survivalTime;
+        const tb = x.timeShare;
+        if (!tb) return NaN;
+        return k === 'rest' ? tb.rest : tb.explore + tb.eat_visible + tb.recall_food + tb.forage_site + tb.follow_scent;
+      }),
+    );
+  console.log(
+    `| ${label} | ${a.filter((x) => x.survived).length}/${a.length} | ${f(mean(a.map((x) => x.survivalTime)), 0)} | ${f(mean(a.map((x) => x.foodEaten)))} | ${f(mean(a.map((x) => x.distance)))} | ${f(mean(a.map((x) => x.survey?.newCells ?? NaN)), 0)} | ${f(100 * share('move'), 0)}% | ${f(100 * share('rest'), 0)}% | ${f(mean(a.map((x) => x.survey?.turnRate ?? NaN)), 2)} | ${f(msPerStep, 2)} |`,
+  );
+  return a;
+}
+
+function afrRow(label: string, a: { afr?: AfrSummary; survivalTime: number }[]) {
+  const s = a.map((x) => x.afr!).filter(Boolean);
+  const sum = <K extends string>(g: (x: AfrSummary) => Record<K, number>, k: K) => s.reduce((t, x) => t + g(x)[k], 0);
+  const reasons = (['info', 'eat', 'inst', 'rest', 'none'] as const).map((k) => `${k} ${sum((x) => x.reasons, k)}`).join(' / ');
+  const stops = AFR_STOPS.map((k) => `${k} ${sum((x) => x.stops, k)}`).join(' / ');
+  const ends = AFR_ENDS.map((k) => `${k} ${sum((x) => x.ends, k)}`).join(' / ');
+  const pr = s.reduce((t, x) => t + x.predCells, 0);
+  const re = s.reduce((t, x) => t + x.realCells, 0);
+  const pd = s.reduce((t, x) => t + x.predDist, 0);
+  const rd = s.reduce((t, x) => t + x.realDist, 0);
+  console.log(
+    `| ${label} | ${reasons} | ${stops} | ${ends} | ${f(re / pr, 2)} | ${f(rd / pd, 2)} | ${f(mean(s.map((x) => x.cellRatio.move)), 2)} / ${f(mean(s.map((x) => x.cellRatio.stand)), 2)} | ${f(mean(s.map((x) => x.energyScale)), 2)} | ${f(mean(s.map((x) => x.structureChanges)))} / ${f(mean(s.map((x) => x.foodGone)))} | ${f(mean(s.map((x) => x.meanT.move ?? NaN)), 1)} / ${f(mean(s.map((x) => x.meanT.rest ?? NaN)), 1)} |`,
+  );
+}
+
+const MODELS: MindModel[] = ['afr', 'af3', 'c2b1', 'random'];
+if (mode === 'compare') {
+  console.log(`### ${scenarioId} (${N} 試行、シード 1〜)`);
+  console.log('| 条件 | 180 秒まで | 生存時間 | 食べた数 | 移動距離 m | 新しく見た区画 | 移動の割合 | 休息の割合 | 旋回 rad/s | ms/ステップ |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const species of ['monkey', 'cat'] as const) for (const ph of ['P0', 'P1']) for (const m of MODELS) row(`${species} ${ph} ${m}`, { species, mindModel: m, physiology: phys(ph) });
+} else if (mode === 'reasons') {
+  console.log(`### ${scenarioId} afr (${N} 試行)`);
+  console.log(
+    '| 条件 | 選んだ主な理由 (回) | 止まる・休むの理由 (回) | 行動の終わり方 (回) | 分かった量 実際/予測 | 距離 実際/予測 | 補正 移動 / 止まって見る | エネルギー補正 | 構造の変化 / 食べ物の消失 | 平均の見込み時間 移動 / 休む (秒) |',
+  );
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const species of ['monkey', 'cat'] as const) for (const ph of ['P0', 'P1']) afrRow(`${species} ${ph}`, run({ species, mindModel: 'afr', physiology: phys(ph) }).agents);
+} else if (mode === 'sensitivity') {
+  const variants: [string, () => void][] = [
+    ['既定 (n=4, m=3, w=1)', () => {}],
+    ['n=2, m=1', () => Object.assign(AFR, { n: 2, m: 1 })],
+    ['n=6, m=5', () => Object.assign(AFR, { n: 6, m: 5 })],
+    ['w 好奇心 ×2', () => (AFR.w = { energy: 1, fatigue: 1, curiosity: 2 })],
+    ['w エネルギー ×2', () => (AFR.w = { energy: 2, fatigue: 1, curiosity: 1 })],
+    ['好奇心の満たされ方 ×0.5', () => (AFR.curiosityScale = 0.5)],
+    ['好奇心の満たされ方 ×2', () => (AFR.curiosityScale = 2)],
+    ['食べ物を見つける事前の見込み 0', () => (AFR.foodFindPrior = { found: 0, cells: 400 })],
+    ['食べ物を見つける事前の見込み ×4', () => (AFR.foodFindPrior = { found: 1, cells: 100 })],
+    ['食べ物のエネルギーの事前の見込み 0.1', () => (AFR.foodGainPrior = 0.1)],
+    ['食べ物のエネルギーの事前の見込み 0.4', () => (AFR.foodGainPrior = 0.4)],
+    ['変わりやすさの事前の値 ×10', () => (AFR.volatilityPrior = { structure: { events: 1, time: 60 }, food: { events: 1, time: 12 } })],
+    ['変わりやすさの事前の値 ×0.1', () => (AFR.volatilityPrior = { structure: { events: 1, time: 6000 }, food: { events: 1, time: 1200 } })],
+    ['価値の基準: 行動全体 (時間あたりでない)', () => (AFR.valueBasis = 'total')],
+    ['温度 ×0.5', () => (AFR.temperature = 0.05)],
+    ['温度 ×2', () => (AFR.temperature = 0.2)],
+  ];
+  const saved = JSON.parse(JSON.stringify(AFR));
+  console.log(`### ${scenarioId} afr サル型 P1 (${N} 試行)`);
+  console.log('| 条件 | 180 秒まで | 生存時間 | 食べた数 | 移動距離 m | 新しく見た区画 | 移動の割合 | 休息の割合 | 旋回 rad/s | ms/ステップ |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  const rs: [string, { afr?: AfrSummary; survivalTime: number }[]][] = [];
+  for (const [label, apply] of variants) {
+    Object.assign(AFR, JSON.parse(JSON.stringify(saved)));
+    apply();
+    rs.push([label, row(label, { species: 'monkey', mindModel: 'afr', physiology: phys('P1') })]);
+  }
+  Object.assign(AFR, saved);
+  console.log(
+    '\n| 条件 | 選んだ主な理由 (回) | 止まる・休むの理由 (回) | 行動の終わり方 (回) | 分かった量 実際/予測 | 距離 実際/予測 | 補正 移動 / 止まって見る | エネルギー補正 | 構造の変化 / 食べ物の消失 | 平均の見込み時間 移動 / 休む (秒) |',
+  );
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const [label, a] of rs) afrRow(label, a);
+}
+
+if (mode === 'detail') {
+  console.log(`### ${scenarioId} afr の行動ごとの確認 (${N} 試行)`);
+  console.log(
+    '| 条件 | 移動中に 0.5m 先が「判断できない・通れない」と認識していたステップ (端に近づく途中を含む) | 実際に入った区画が直前の信念で「判断できない・通れない」だった割合 | 負担を伴う移動を選んだ回数 (主な理由: 好奇心 / 食べる / 空腹のための情報) | 1 つの項が正の見込みの 90% 以上を占めた選択 | 30 秒ごとの移動の割合 | 30 秒ごとの好奇心 / エネルギーの不足 | 30 秒ごとの止まる・休むの理由 (理由なし/見込みなし/評価で負け) |',
+  );
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const species of ['monkey', 'cat'] as const)
+    for (const ph of ['P0', 'P1']) {
+      let moving = 0;
+      let contra = 0;
+      let crossings = 0;
+      let entered = 0;
+      const burden: Record<string, number> = { info: 0, eat: 0, inst: 0 };
+      let sel = 0;
+      let dominated = 0;
+      const bins = Array.from({ length: 6 }, () => ({ t: 0, move: 0, c: 0, e: 0, stop: [0, 0, 0] }));
+      for (let k = 0; k < N; k++) {
+        const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr', physiology: phys(ph) }, 1 + k);
+        const b = sim.agents[0].brain as AfrBrain;
+        const cap = bodyCapabilities(b.profile, 'walk');
+        let last: unknown = null;
+        while (!sim.done) {
+          const prev = b.lastPercept;
+          sim.step();
+          const p = b.lastPercept!;
+          // 実際に入った区画が、直前の時点の信念で「判断できない・通れない」だったか
+          if (prev) {
+            const ci = b.space.cellOf(p.pos);
+            if (ci >= 0 && ci !== b.space.cellOf(prev.pos)) {
+              crossings++;
+              const pa = assessCell(b.space, ci, prev.time, cap).passability;
+              if (pa === 'unknown' || pa === 'blocked') entered++;
+            }
+          }
+          const a = b.afAction;
+          const bin = bins[Math.min(5, Math.floor(p.time / 30))];
+          bin.t += p.dt;
+          const n = b.needs();
+          bin.c += n.curiosity * p.dt;
+          bin.e += n.energy * p.dt;
+          if (a && (a.kind === 'move' || a.kind === 'back') && Math.abs(p.speed ?? 0) > 0.2) {
+            bin.move += p.dt;
+            moving++;
+            const dir = a.kind === 'back' ? p.heading + Math.PI : a.direction;
+            const i = b.space.cellOf({ x: p.pos.x + Math.cos(dir) * 0.5, z: p.pos.z + Math.sin(dir) * 0.5 });
+            if (i >= 0 && i !== b.space.cellOf(p.pos)) {
+              const pa = assessCell(b.space, i, p.time, cap).passability;
+              if (pa === 'unknown' || pa === 'blocked') contra++;
+            }
+          }
+          const d = b.lastAf;
+          if (d && d !== last) {
+            last = d;
+            sel++;
+            const det = d.chosen.afr!;
+            const pos = (['rest', 'info', 'eat', 'inst'] as AfrTerm[]).map((t) => Math.max(0, det.gains[t]));
+            const tot = pos.reduce((x, y) => x + y, 0);
+            if (tot > 0 && Math.max(...pos) >= 0.9 * tot) dominated++;
+            const r = b.records.at(-1)!;
+            if ((d.chosen.kind === 'move' || d.chosen.kind === 'back') && det.gains.cost < 0 && det.total > 0 && r.reason in burden) burden[r.reason]++;
+            if (r.stop) bin.stop[AFR_STOPS.indexOf(r.stop)]++;
+          }
+        }
+      }
+      console.log(
+        `| ${species} ${ph} | ${f((100 * contra) / Math.max(1, moving), 1)}% (${contra}/${moving}) | ${f((100 * entered) / Math.max(1, crossings), 1)}% (${entered}/${crossings}) | ${burden.info} / ${burden.eat} / ${burden.inst} | ${f((100 * dominated) / Math.max(1, sel), 0)}% | ${bins.map((x) => (x.t ? f((100 * x.move) / x.t, 0) : '—')).join(' ')} | ${bins.map((x) => (x.t ? `${f(x.c / x.t, 2)}/${f(x.e / x.t, 2)}` : '—')).join(' ')} | ${bins.map((x) => x.stop.join('/')).join(' ')} |`,
+      );
+    }
+}
+
+// ---------- (dev.16) 修正の段階の比較と、情報の予測・発見の見込みの検証 (docs/DESIGN_AFR.md §14) ----------
+
+if (mode === 'stages') {
+  console.log(`### ${scenarioId} afr の修正の段階 (${N} 試行、シード 1〜)`);
+  console.log('| 条件 | 180 秒まで | 生存時間 | 食べた数 | 移動距離 m | 新しく見た区画 | 移動の割合 | 休息の割合 | 旋回 rad/s | ms/ステップ |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  const keep: [string, { afr?: AfrSummary; survivalTime: number }[]][] = [];
+  for (const species of ['monkey', 'cat'] as const)
+    for (const ph of ['P0', 'P1'])
+      for (const st of Object.keys(STAGES) as Stage[]) {
+        setStage(st);
+        keep.push([`${species} ${ph} ${st}`, row(`${species} ${ph} ${st}`, { species, mindModel: 'afr', physiology: phys(ph) })]);
+      }
+  console.log(
+    '\n| 条件 | 選んだ主な理由 (回) | 止まる・休むの理由 (回) | 行動の終わり方 (回) | 分かった量 実際/予測 | 距離 実際/予測 | 補正 移動 / 止まって見る | エネルギー補正 | 構造の変化 / 食べ物の消失 | 平均の見込み時間 移動 / 休む (秒) |',
+  );
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const [label, a] of keep) afrRow(label, a);
+}
+
+/** 観察者による確認 (真の世界を使うのはここだけで、個体には渡さない): 見る位置のどれかから、区画の中心の地面近くが 6m 以内で見えるか */
+function trulyVisible(sim: ReturnType<typeof createSimulation>, b: AfrBrain, points: { x: number; z: number }[], i: number): boolean {
+  const q = b.space.cellCenter(i);
+  return points.some((pt) => Math.hypot(q.x - pt.x, q.z - pt.z) <= AFR.floorRange && sim.world.visibleFrom(pt, b.profile.senses.eyeHeight, q));
+}
+
+if (mode === 'info') {
+  const n = Number(nArg ?? 3);
+  console.log(`### ${scenarioId} 情報の予測の検証 (サル型 P0、${n} 試行。v1 = dev.15、A = 面の高さと目の高さから足元への視線を予測)`);
+  console.log(
+    '| 段階 | 状況 | 候補 (成り立つ移動) | 予測した区画 / 候補 | うち実際に足元が見える | 死角とした区画 / 候補 | うち実際に見えない | 選んだ移動で予測した区画のうち、終わるまでに判断できた割合 (最後まで / 途中で変えた・成り立たなくなった) |',
+  );
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
+  AFR.keepViews = true;
+  for (const st of ['v1', 'A'] as Stage[]) {
+    setStage(st);
+    const acc: Record<string, { n: number; pred: number; vis: number; sh: number; inv: number; cp: number; ch: number; ip: number; ih: number }> = {};
+    for (let k = 1; k <= n; k++) {
+      const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species: 'monkey', mindModel: 'afr' }, k);
+      const b = sim.agents[0].brain as AfrBrain;
+      let last: unknown = null;
+      const cat = new Map<object, { label: string; cells: number[] }>();
+      const done = new Set<object>();
+      while (!sim.done) {
+        sim.step();
+        const d = b.lastAf;
+        const p = b.lastPercept!;
+        // 終わった記録の予測と結果 (状況ごと)
+        for (const r of b.records) {
+          if (!r.real || done.has(r) || !cat.has(r)) continue;
+          done.add(r);
+          const c = cat.get(r)!;
+          const a = acc[c.label];
+          const hit = c.cells.filter((i) => b.isDetermined(i)).length;
+          if (r.end === 'completed' || r.end === 'edge' || r.end === 'ate') {
+            a.cp += c.cells.length;
+            a.ch += hit;
+          } else {
+            a.ip += c.cells.length;
+            a.ih += hit;
+          }
+        }
+        if (!d || d === last) continue;
+        last = d;
+        const near = b.space.cellsWithin(p.pos, 1.5).some((i) => b.space.evidence('surface', i, p.time) > 0.3 && b.space.surfaceHeight[i] < 50);
+        const label = (L: number) => `${near ? '面の近く' : '開けた所'}・${L < 0.3 ? '微小な移動 (0.3m 未満)' : '0.3m 以上の移動'}`;
+        for (const c of d.candidates) {
+          if (c.kind !== 'move' || !c.feasibility) continue;
+          const det = c.afr!;
+          const v = det.views;
+          if (!v) continue;
+          const a = (acc[label(det.L)] ??= { n: 0, pred: 0, vis: 0, sh: 0, inv: 0, cp: 0, ch: 0, ip: 0, ih: 0 });
+          a.n++;
+          for (const i of v.cells) {
+            a.pred++;
+            if (trulyVisible(sim, b, v.points, i)) a.vis++;
+          }
+          for (const i of v.shadow) {
+            a.sh++;
+            if (!trulyVisible(sim, b, v.points, i)) a.inv++;
+          }
+        }
+        const ch = b.records.at(-1);
+        const cv = ch ? b.lastDetail.get(ch.key)?.views : undefined;
+        if (ch && ch.kind === 'move' && cv && !cat.has(ch)) cat.set(ch, { label: label(ch.pred.L), cells: cv.cells });
+      }
+    }
+    for (const [k, a] of Object.entries(acc).sort())
+      console.log(
+        `| ${st} | ${k} | ${a.n} | ${f(a.pred / a.n)} | ${f((100 * a.vis) / Math.max(1, a.pred), 0)}% | ${f(a.sh / a.n)} | ${a.sh ? f((100 * a.inv) / a.sh, 0) + '%' : '—'} | ${a.cp ? f((100 * a.ch) / a.cp, 0) + '%' : '—'} (${a.cp}) / ${a.ip ? f((100 * a.ih) / a.ip, 0) + '%' : '—'} (${a.ip}) |`,
+      );
+  }
+  AFR.keepViews = false;
+}
+
+if (mode === 'wall') {
+  // 1 枚の中くらいの壁 (高さ 0.5m、長さ 6m) と、その向こうの食べ物。サル型 (目 0.8m) は壁越しに遠くの地面と食べ物が見えるが、壁のすぐ裏の地面は見えない
+  const scenario = {
+    id: 'afr-wall-check',
+    name: '検証用の壁',
+    purpose: '(afr の検証用) 情報の予測',
+    duration: 30,
+    world: {
+      width: 20,
+      depth: 20,
+      obstacles: [{ minX: -0.2, maxX: 0.2, minZ: -3, maxZ: 3, height: 0.5 }],
+      landmarks: [],
+      food: { count: 1, energy: 25, respawnDelay: 999, patches: [{ center: { x: -2.6, z: 0 }, radius: 0.05 }] },
+    },
+  };
+  const behind = (b: AfrBrain, i: number) => {
+    const c = b.space.cellCenter(i);
+    return c.x < -0.2 && c.x > -4 && Math.abs(c.z) < 3;
+  };
+  AFR.keepViews = true;
+  for (const [title, spawn, stop] of [
+    ['壁の正面 (壁から 0.7m、1 秒後の評価)', { pos: { x: 0.9, z: 0 }, heading: Math.PI }, (b: AfrBrain) => (b.lastPercept?.time ?? 0) >= 1],
+    [
+      '壁の端の近く (端を越えて進める移動が候補に入った最初の評価)',
+      { pos: { x: 0.9, z: 2.0 }, heading: Math.PI },
+      (b: AfrBrain) => [...b.lastDetail].some(([k, d]) => k.startsWith('m') && d.views && d.views.points.at(-1)!.z > 3.4 && d.views.points.at(-1)!.x < 1.2),
+    ],
+  ] as const) {
+    console.log(`\n### ${title}`);
+    console.log('| 段階 | 候補 | 進む距離 m | 終点 | 予測した区画 (実際に足元が見える) | 壁の裏の予測 (実際に見える) | 壁の裏の未判断の区画のうち、この行動で実際に見える数 | 予測の根拠: 見通せる区画を通して / 中身の分からない区画の手前 / 死角で数えない |');
+    console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const st of ['v1', 'A'] as Stage[]) {
+      setStage(st);
+      const sim = createSimulation({ ...DEFAULT_CONFIG, scenario: { ...scenario, spawn }, scenarioId: scenario.id, species: 'monkey', mindModel: 'afr' }, 1);
+      const b = sim.agents[0].brain as AfrBrain;
+      let last: unknown = null;
+      while (!sim.done) {
+        sim.step();
+        if (b.lastAf === last) continue;
+        last = b.lastAf;
+        if (stop(b)) break;
+      }
+      const und: number[] = [];
+      for (let i = 0; i < b.space.size; i++) if (behind(b, i) && !b.isDetermined(i)) und.push(i);
+      for (const [key, d] of b.lastDetail) {
+        if (!key.startsWith('m') || d.L === 0 || !d.views || key.endsWith('r')) continue;
+        const v = d.views;
+        const vis = (i: number) => trulyVisible(sim, b, v.points, i);
+        const bh = v.cells.filter((i) => behind(b, i));
+        const end = v.points.at(-1)!;
+        console.log(
+          `| ${st} | ${key} | ${f(d.L, 2)} | ${f(end.x)}, ${f(end.z)} | ${d.cells} (${v.cells.filter(vis).length}) | ${bh.length} (${bh.filter(vis).length}) | ${und.filter(vis).length} | ${st !== 'v1' && d.basis ? `${d.basis.clear} / ${d.basis.frontier} / ${d.basis.shadow}` : '—'} |`,
+        );
+      }
+    }
+  }
+  AFR.keepViews = false;
+}
+
+if (mode === 'timeline') {
+  const seed = Number(nArg ?? 1);
+  for (const ph of ['P0', 'P1']) {
+    for (const st of ['v1', 'C'] as Stage[]) {
+      setStage(st);
+      const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species: 'monkey', mindModel: 'afr', physiology: phys(ph) }, seed);
+      const b = sim.agents[0].brain as AfrBrain;
+      console.log(`\n### ${scenarioId} サル型 ${ph} 段階 ${st} (試行 #${seed})`);
+      console.log(
+        '| 時刻 s | エネルギー | 空腹 (不足) | 疲労 | 好奇心 | 存在の見込み (1m² あたり) | 経験: 識別できる条件で見た区画 / 確認できなかった区画 / 見つけた / 届いた | 届く見込み | 選んだ行動 | 主な理由 | その行動の発見の見込み (新しく見る区画) | 食べたときの改善 (動機) | この間の出来事 |',
+      );
+      console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+      let next = 0;
+      const events: string[] = [];
+      let prevFound = 0;
+      let prevAte = 0;
+      let prevLambda = b.foodFindRate();
+      while (!sim.done) {
+        sim.step();
+        const p = b.lastPercept!;
+        const x = b.findExperience();
+        if (x.found > prevFound) events.push(`食べ物を見つけた (${x.found - prevFound})`);
+        if (b.afrSummary().ate > prevAte) events.push('食べた');
+        prevFound = x.found;
+        prevAte = b.afrSummary().ate;
+        if (p.time + 1e-9 < next && !sim.done) continue;
+        next += 10;
+        const lambda = b.foodFindRate();
+        const r = b.records.at(-1);
+        const det = r ? b.lastAf?.chosen.afr : undefined;
+        const n = b.needs();
+        const chg = lambda < prevLambda * 0.98 ? '存在の見込みが下がった' : lambda > prevLambda * 1.02 ? '存在の見込みが上がった' : '';
+        prevLambda = lambda;
+        const area = b.space.cellSize * b.space.cellSize;
+        console.log(
+          `| ${f(p.time, 0)} | ${f(p.energy01, 2)} | ${f(n.energy, 2)} | ${f(n.fatigue, 2)} | ${f(n.curiosity, 2)} | ${(lambda / area).toExponential(1)} | ${st === 'v1' ? `(判断した区画 ${x.determined})` : x.searched} / ${x.unconfirmed} / ${x.found} / ${x.reached} | ${f(b.reachRate(), 2)} | ${r ? `${r.kind} ${r.key}` : '—'} | ${r?.reason ?? '—'} | ${det?.find ? `${f(det.find.pFind, 3)} (${f(det.find.n, 0)})` : st === 'v1' && det ? `(${det.cells})` : '—'} | ${det?.find ? f(det.find.stake * 1000, 1) + '/1000' : '—'} | ${[...events, chg].filter(Boolean).join('、')} |`,
+        );
+        events.length = 0;
+      }
+    }
+  }
+}
+
+if (mode === 'load') {
+  // 処理負荷の内訳と、候補の評価が行動の選択にどれだけ関わったか (§14.9)。並列で動かすと時間が伸びるので、単独で実行する
+  const n = Number(nArg ?? 3);
+  const proto = AfrBrain.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const timers: Record<string, number> = { decide: 0, perceive: 0, evaluateAfr: 0, probe: 0 };
+  const orig: Record<string, (...a: unknown[]) => unknown> = {};
+  for (const k of Object.keys(timers)) {
+    orig[k] = proto[k];
+    proto[k] = function (this: unknown, ...a: unknown[]) {
+      const t0 = performance.now();
+      const r = orig[k].apply(this, a);
+      timers[k] += performance.now() - t0;
+      return r;
+    };
+  }
+  console.log(`### ${scenarioId} afr サル型 P0 (${n} 試行) の処理負荷と候補の関わり`);
+  let steps = 0;
+  let total = 0;
+  let evals = 0;
+  let sels = 0;
+  let changes = 0;
+  const top: number[] = [0, 0, 0, 0];
+  let massTop5 = 0;
+  let over1 = 0;
+  let feasible = 0;
+  const kinds: Record<string, number> = {};
+  for (let k = 1; k <= n; k++) {
+    const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species: 'monkey', mindModel: 'afr' }, k);
+    const b = sim.agents[0].brain as AfrBrain;
+    let last: unknown = null;
+    const t0 = performance.now();
+    while (!sim.done) {
+      sim.step();
+      steps++;
+      const d = b.lastAf;
+      if (!d || d === last) continue;
+      last = d;
+      sels++;
+      if (d.reason !== 'start') changes++;
+      const pool = d.candidates.filter((c) => c.prob > 0).sort((x, y) => y.prob - x.prob);
+      feasible += pool.length;
+      const rank = pool.findIndex((c) => c.key === d.chosen.key);
+      top[rank === 0 ? 0 : rank < 3 ? 1 : rank < 10 ? 2 : 3]++;
+      massTop5 += pool.slice(0, 5).reduce((s, c) => s + c.prob, 0);
+      over1 += pool.filter((c) => c.prob > 0.01).length;
+      kinds[d.chosen.kind] = (kinds[d.chosen.kind] ?? 0) + 1;
+    }
+    total += performance.now() - t0;
+    evals += b.summary().evaluations;
+  }
+  for (const k of Object.keys(timers)) proto[k] = orig[k];
+  const ms = (x: number) => f(x / steps, 3);
+  console.log('| 項目 | 値 |');
+  console.log('| --- | --- |');
+  console.log(`| 1 ステップの時間 (シミュレーション全体) | ${ms(total)} ms |`);
+  console.log(`| うち afr の判断 (decide) | ${ms(timers.decide)} ms |`);
+  console.log(`| 　知覚と記憶の更新 (perceive。証拠・判断できた区画・発見の経験) | ${ms(timers.perceive)} ms |`);
+  console.log(`| 　候補の評価 (evaluateAfr。53 候補の見え方・食べる見込み・内部状態の見込み) | ${ms(timers.evaluateAfr)} ms (うち通れる範囲の探索 ${ms(timers.probe)} ms) |`);
+  console.log(`| 候補の評価の回数 / 1 秒あたり | ${evals} / ${f(evals / (steps * 0.05), 1)} 回 |`);
+  console.log(`| 行動を選んだ回数 (評価のうち選び直しに至った割合) | ${sels} (${f((100 * sels) / evals, 0)}%) |`);
+  console.log(`| 選べる候補 (成り立つ候補) の平均の数 | ${f(feasible / sels, 1)} |`);
+  console.log(`| 選ばれやすさが 1% を超える候補の平均の数 | ${f(over1 / sels, 1)} |`);
+  console.log(`| 上位 5 候補の選ばれやすさの合計 (平均) | ${f((100 * massTop5) / sels, 0)}% |`);
+  console.log(`| 選んだ候補の順位: 1 位 / 2〜3 位 / 4〜10 位 / 11 位以下 | ${top.map((x) => f((100 * x) / sels, 0) + '%').join(' / ')} |`);
+  console.log(`| 選んだ行動の種類 | ${Object.entries(kinds).map(([k, v]) => `${k} ${v}`).join(' / ')} |`);
+}
+
+if (mode === 'stall') {
+  // 移動の命令中に速さ 0.05 m/s 未満が 2 秒以上続いた時間の割合 (§14.8)。観察者の値で、個体には渡さない
+  const n = Number(nArg ?? 2);
+  console.log(`### ${scenarioId} 移動の命令中に動けていない時間 (サル型・ネコ型 × P0・P1 × ${n} 試行)`);
+  console.log('| 段階 | 2 秒以上動けていない時間の割合 | 10 秒以上続いた回数 |');
+  console.log('| --- | --- | --- |');
+  for (const st of Object.keys(STAGES) as Stage[]) {
+    setStage(st);
+    let stuck = 0;
+    let total = 0;
+    let loops = 0;
+    for (const species of ['monkey', 'cat'] as const)
+      for (const ph of ['P0', 'P1'])
+        for (let k = 1; k <= n; k++) {
+          const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr', physiology: phys(ph) } as ExperimentConfig, k);
+          const b = sim.agents[0].brain as AfrBrain;
+          let run = 0;
+          while (!sim.done) {
+            sim.step();
+            const p = b.lastPercept!;
+            const a = b.afAction;
+            total += p.dt;
+            if (a && (a.kind === 'move' || a.kind === 'back') && Math.abs(p.speed ?? 0) < 0.05) {
+              run += p.dt;
+              if (run > 2) stuck += p.dt;
+              if (Math.abs(run - 10) < p.dt / 2) loops++;
+            } else run = 0;
+          }
+        }
+    console.log(`| ${st} | ${f((100 * stuck) / total, 1)}% | ${loops} |`);
+  }
+}

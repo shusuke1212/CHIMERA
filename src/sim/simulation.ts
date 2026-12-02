@@ -12,6 +12,7 @@ import type { ObservationSummary } from './observer';
 import { DEFAULT_PHYSIOLOGY, PROFILES, type PhysiologyCondition } from '../species/profiles';
 import type { SurveySummary } from './survey';
 import { AfBrain, type AfSummary } from '../mind/afBrain';
+import { AfrBrain, type AfrSummary } from '../mind/afrBrain';
 import type { Scenario } from '../experiment/scenarios';
 import { World } from '../world/world';
 
@@ -74,6 +75,8 @@ export interface AgentTrialMetrics {
   survey?: SurveySummary;
   /** v0.2.0-dev.14 で追加: (AF-3) 行動の区分ごとの時間・変更の理由・得た情報 (AF-3 のみ) */
   af?: AfSummary;
+  /** (afr) 選んだ理由・止まった理由・行動の終わり方・予測と結果・補正の値 */
+  afr?: AfrSummary;
 }
 
 export interface TrialMetrics {
@@ -209,6 +212,7 @@ export class Simulation {
         energyUse: { ...a.energyUse },
         survey: a.survey.summary(),
         ...(a.brain instanceof AfBrain ? { af: a.brain.summary() } : {}),
+        ...(a.brain instanceof AfrBrain ? { afr: a.brain.afrSummary() } : {}),
       })),
     };
   }

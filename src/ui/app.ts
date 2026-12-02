@@ -22,6 +22,7 @@ import { DriveBrain, MOTIVE_LABELS, REASON_LABELS, type DriveSample, type Motive
 import { DRIVE_KEYS, DRIVE_LABELS, type DriveLevels } from '../mind/drives';
 import { MIND_MODEL_LABELS, MIND_MODEL_SHORT, UI_MIND_MODELS, hasGoals, hasHead, hasSpace, isAfModel, isResearchModel, type Ablation, type MindModel } from '../mind/mind';
 import { AF, AF_CHANGE_LABELS, AF_KIND_LABELS, AfBrain, SPEED_LABELS, describe as describeAf, type AfCandidate } from '../mind/afBrain';
+import { AFR, AFR_END_LABELS, AFR_STOP_LABELS, AFR_TERM_LABELS, AfrBrain, type AfrTerm } from '../mind/afrBrain';
 import type { MotorEpisode } from '../mind/motorEpisodes';
 import { SPACE_CHANNEL_LABELS, TALL } from '../mind/spaceBelief';
 import { MOTION_MODE_LABELS, PASSABILITIES, PASSABILITY_LABELS, assessCell, bodyCapabilities, surfaceMeaning, type CellAssessment } from '../mind/traversal';
@@ -660,6 +661,10 @@ export class LabApp {
   }
 
   private renderDecision(a: Agent): void {
+    if (a.brain instanceof AfrBrain) {
+      this.ui.decision.replaceChildren(...this.renderAfrDecision(a.brain), this.renderGaze(a.brain), this.renderActionHistory(a));
+      return;
+    }
     if (a.brain instanceof AfBrain) {
       this.ui.decision.replaceChildren(...this.renderAfDecision(a.brain), this.renderGaze(a.brain), this.renderActionHistory(a));
       return;
@@ -779,6 +784,113 @@ export class LabApp {
         `すべて個体の知覚と信念による値です (真の地形ではありません)。候補は毎回すべて (向き ${AF.directions} × 速さ 3 段階・下がる・その場で向きを変える・止まって見る・休む) を評価し、${AF.evaluateEvery} 秒ごとに見直します。` +
           `行動を変えるのは、今の行動が成り立たなくなったとき、または ${AF.minDuration} 秒以上続けた後に他の候補の合計が ${AF.switchMargin} 以上上回ったときです。空腹はまだ評価に入れていません (AF-4 まで)。` +
           '3D 表示の水色の線は向きごとの「確かに空いていると分かっている距離」(明るいほど価値が高い)、黄色の線は選んだ行動の向きです。',
+      ),
+    ];
+  }
+
+  /**
+   * (afr) 行動の候補と評価 (動物の認識)。各候補について、何もしなかった場合と比べて内部状態の全体のずれ D がどれだけ減る見込みかを、
+   * 項 (身体の負担・休息・好奇心・食べる見込み・空腹のための情報) に分けて示す。選んだ時点の理由と、実際の結果 (予測との比較) は分けて示す。
+   */
+  private renderAfrDecision(b: AfrBrain): HTMLElement[] {
+    const c = b.lastCandidates;
+    const f = (x: number, d = 2) => x.toFixed(d);
+    const k3 = (x: number) => (x * 1000).toFixed(2);
+    const act = b.afAction;
+    const shown: AfCandidate[] = [];
+    for (const kind of ['move', 'back', 'turn', 'stand', 'rest'] as const) {
+      const best = c.find((x) => x.kind === kind && x.feasibility > 0);
+      if (best) shown.push(best);
+    }
+    for (const x of c.slice(0, 5)) if (!shown.includes(x)) shown.push(x);
+    if (act) {
+      const cur = c.find((x) => x.key === act.key);
+      if (cur && !shown.includes(cur)) shown.push(cur);
+    }
+    shown.sort((x, y) => y.value - x.value);
+    const terms: AfrTerm[] = ['cost', 'rest', 'info', 'eat', 'inst'];
+    const rows = shown.map((x) => {
+      const d = x.afr!;
+      return [
+        describeAf(x) + (act && x.key === act.key ? ' ◀実行中' : '') + (x.feasibility > 0 ? '' : ' (成り立たない)'),
+        x.kind === 'move' || x.kind === 'back' ? `${f(x.knownFree, 1)}m / ${f(d.L, 1)}m` : '—',
+        f(d.T, 1),
+        `${d.cells}${d.basis ? ` (死角 ${d.basis.shadow})` : ''} + ${f(d.recheck, 1)} → ${f(d.expected, 0)}`,
+        d.eat ? `${(d.eat.p * 100).toFixed(0)}% (${d.eat.via === 'path' ? 'この運動の中' : '次の移動で'})` : '—',
+        ...terms.map((t) => k3(d.gains[t])),
+        k3(x.value),
+      ];
+    });
+    const kv = el('div', { class: 'kv' });
+    const add = (k: string, v: string) => kv.append(el('span', {}, k), el('span', {}, v));
+    const n = b.needs();
+    add('内部状態のずれ (設定値から)', `エネルギーの不足 ${f(n.energy)} / 疲労 ${f(n.fatigue)} / 好奇心 ${f(n.curiosity)} → 全体 D ${f(b.D({ e: b.drives.energy, f: b.drives.fatigue, c: b.drives.curiosity }), 3)} (n=${AFR.n}, m=${AFR.m})`);
+    add('選んだ行動', act ? describeAf(act) : '—');
+    const motor = !act
+      ? '—'
+      : act.kind === 'move'
+        ? `move (向き ${deg(act.direction)}・${f(act.speed)} m/s・${SPEED_LABELS[act.speedLevel ?? 'walk']})`
+        : act.kind === 'back'
+          ? `move (後退 ${f(act.speed)} m/s)`
+          : act.kind === 'turn'
+            ? `move (速さ 0・${deg(act.direction)} へ向きを変える)`
+            : 'idle (止まる。頭と視線は注意が動かす)';
+    add('身体命令', motor);
+    const rec = b.records.at(-1);
+    if (rec) {
+      add(
+        '選んだ時点の理由',
+        `${rec.reason === 'none' ? '減る見込みのある項なし' : AFR_TERM_LABELS[rec.reason]}${rec.stop ? ` / 止まる・休む: ${AFR_STOP_LABELS[rec.stop]}` : ''} (見込み ${f(rec.pred.T, 1)} 秒・${f(rec.pred.L, 1)}m・新しく分かる ${rec.pred.cells} 区画)`,
+      );
+    }
+    const done = [...b.records].reverse().find((r) => r.end && r.real);
+    if (done) {
+      add(
+        '直前の行動の結果 (予測 → 実際)',
+        `${AF_KIND_LABELS[done.kind]}: ${AFR_END_LABELS[done.end!]} / ${f(done.pred.T, 1)} → ${f(done.real!.T, 1)} 秒、${f(done.pred.L, 1)} → ${f(done.real!.L, 1)}m、分かった区画 ${f(done.pred.cells + done.pred.recheck, 0)} → ${done.real!.cells}${done.real!.ate ? '、食べた' : ''}`,
+      );
+    }
+    add('最後の変更', b.lastAf ? `${f(b.lastAf.time, 1)}s ${AF_CHANGE_LABELS[b.lastAf.reason]}${b.lastAf.detail ? ` (${b.lastAf.detail})` : ''}` : '—');
+    const s = b.afrSummary();
+    add('予測の補正 (同じ試行の中だけ)', `分かる量 移動 ×${f(s.cellRatio.move)} / 止まって見る ×${f(s.cellRatio.stand)}、歩く距離 ×${f(s.distRatio.walk)}、エネルギーの消費 ×${f(s.energyScale)}`);
+    add('変わりやすさの推定', `構造 ${s.volatility.structure.toExponential(1)}/秒 (変化 ${s.structureChanges}) / 食べ物 ${s.volatility.food.toExponential(1)}/秒 (消失 ${s.foodGone})`);
+    const fx = b.findExperience();
+    const area = b.space.cellSize * b.space.cellSize;
+    add(
+      '食べ物の存在の見込み (経験から)',
+      AFR.findModel === 'v1'
+        ? `区画あたり見つかる ${s.foodFind.toExponential(1)} (見つけた ${s.foodsFound} / 判断した区画 ${fx.determined}。dev.15 の方式)`
+        : `1m² あたり ${(s.foodFind / area).toExponential(1)} (見つけた ${fx.found} / 識別できる条件で見た区画 ${fx.searched}。確認できなかった区画 ${fx.unconfirmed} とまだ見ていない所は、無い証拠にしない)`,
+    );
+    add('見つけた食べ物に届く見込み (経験から)', AFR.findModel === 'v1' ? '1 とみなす (dev.15 の方式)' : `${f(b.reachRate())} (届いた ${fx.reached} / 見つけた ${fx.found})`);
+    const cf = act ? b.lastDetail.get(act.key)?.find : null;
+    add(
+      '選んだ行動で、まだ見ていない所に食べ物を見つける見込み',
+      cf ? `${f(cf.pFind, 3)} (新しく見る区画 ${f(cf.n, 0)}) × 届く見込み ${f(cf.pReach)} × 食べたときの改善 (動機) ${k3(cf.stake)}/1000` : '—',
+    );
+    add('1 個のエネルギーの見込み', `${f(s.foodGain)} (食べた ${s.ate})`);
+    const cb = act ? b.lastDetail.get(act.key)?.basis : null;
+    if (cb) add('選んだ行動の情報の予測の根拠', `見通せる区画を通して足元が見える ${cb.clear} / 中身の分からない区画の手前 ${cb.frontier} / 記憶している面の高さによる死角で数えない ${cb.shadow}`);
+    add('新しく分かった区画', `${s.determined}`);
+    const t = b.lastPercept?.time ?? 0;
+    const foods = [...b.foods.values()].map((x) => {
+      const e = b.existence(x, t);
+      const via = [...b.lastDetail.values()].some((d) => d.eat?.id === x.id) ? '届く見込みあり' : x.gone ? '—' : '届くか判断できない';
+      return [x.id, `(${f(x.pos.x, 1)}, ${f(x.pos.z, 1)})`, `${f(t - x.lastSeen, 1)}秒前`, x.gone ? '見えるはずの所に無かった' : `${(e * 100).toFixed(0)}%`, via];
+    });
+    return [
+      el('h3', {}, `行動の候補と評価 (afr、${b.lastPercept ? f(b.lastPercept.time, 1) : '—'}s)`),
+      kv,
+      table(['候補', '確かに通れる距離 / 進む距離', '見込み時間 (秒)', '新しく分かる区画 + 変化の見込み → 補正後', '食べる見込み', '負担', '休息', '好奇心', '食べる', '空腹のための情報', '価値 (×1/1000 毎秒)'], rows, '—'),
+      el('h3', {}, '食べ物の記憶 (存在と到達可能性を分ける)'),
+      table(['ID', '推定位置', '最後に見た', '今もある見込み', '到達可能性'], foods, '記憶している食べ物なし'),
+      el(
+        'div',
+        { class: 'legend' },
+        'すべて個体の知覚と記憶による値です (真の地形・真の餌ではありません)。各項は、同じ時間何もしなかった場合と比べて、内部状態の全体のずれ D がどれだけ減る見込みか (負は増える) を表し、価値は合計 ÷ 見込み時間です。' +
+          '運動は確かに通れると分かっている範囲の中だけで成り立ち、餌の推定位置を移動先にはしません。届くか判断できない餌は、届くかを確かめる情報に価値が付きます。' +
+          '新しく分かる区画は、自分の目の高さと記憶している面の高さから、足元への視線が通る区画だけを数えます (死角は数えません)。空腹は、食べたときの改善 (動機) を大きくしますが、食べ物が見つかる見込みは変えません。' +
+          '評価式と数値は研究用の仮置きで、妥当性は検証の対象です (docs/DESIGN_AFR.md)。',
       ),
     ];
   }
