@@ -34,6 +34,43 @@ const cornerLandmarks = (hw: number, hd: number): Landmark[] => [
 
 const at = (pos: Vec2, heading = 0): AgentSpawn => ({ pos, heading });
 
+/** (AF-2) 餌を置かない (目的座標の無い施設)。生理 (エネルギーの消費) は他の施設と同じ */
+const NO_FOOD = { count: 0, energy: 0, respawnDelay: 0 };
+
+/**
+ * (AF-2) x 方向に端から端まで続く壁に、指定した幅の隙間をあける。
+ * gaps は [隙間の中心の x, 隙間の幅]。施設の幅 width の外周まで壁を伸ばす
+ */
+const wallWithGaps = (z: number, width: number, gaps: [number, number][], height: number, thickness = 0.4): AABB[] => {
+  const out: AABB[] = [];
+  let x0 = -width / 2;
+  for (const [cx, w] of [...gaps].sort((a, b) => a[0] - b[0])) {
+    const x1 = cx - w / 2;
+    if (x1 > x0) out.push(box((x0 + x1) / 2, z, x1 - x0, thickness, height));
+    x0 = cx + w / 2;
+  }
+  if (width / 2 > x0) out.push(box((x0 + width / 2) / 2, z, width / 2 - x0, thickness, height));
+  return out;
+};
+
+/** (B0) 見通しと回り込みの障害物。(AF-2) 餌なしの施設でも同じ配置を使う */
+const SIGHT_DETOUR_OBSTACLES: AABB[] = [
+  // 低い壁 0.25m (両種とも越えて見えるが通れない。遠いと壁の後ろに死角ができる)
+  box(0, -3, 10, 0.4, 0.25),
+  // 中くらいの壁 0.5m (サル型 (目 0.8m) は壁に近づくと向こうが見える。ネコ型 (目 0.45m) は見えない)
+  box(-8, 6, 0.4, 8, 0.5),
+  // 高い柱 (視線も通行も遮る)
+  box(7, 5, 2, 2, 2),
+  box(10.5, 9, 1.5, 1.5, 2),
+  // 狭い隙間 (幅 1m) のある高い壁
+  box(-1, 12, 10, 0.4, 1.5),
+  box(9, 12, 8, 0.4, 1.5),
+  // 行き止まり (+x 側だけが開いた高い壁の囲い)
+  box(-12.8, -6, 0.4, 6.4, 1.5),
+  box(-10.6, -9, 4.4, 0.4, 1.5),
+  box(-10.6, -3, 4.4, 0.4, 1.5),
+];
+
 export const SCENARIOS: Scenario[] = [
   {
     id: 'open-field',
@@ -102,22 +139,7 @@ export const SCENARIOS: Scenario[] = [
     world: {
       width: 30,
       depth: 30,
-      obstacles: [
-        // 低い壁 0.25m (両種とも越えて見えるが通れない。遠いと壁の後ろに死角ができる)
-        box(0, -3, 10, 0.4, 0.25),
-        // 中くらいの壁 0.5m (サル型 (目 0.8m) は壁に近づくと向こうが見える。ネコ型 (目 0.45m) は見えない)
-        box(-8, 6, 0.4, 8, 0.5),
-        // 高い柱 (視線も通行も遮る)
-        box(7, 5, 2, 2, 2),
-        box(10.5, 9, 1.5, 1.5, 2),
-        // 狭い隙間 (幅 1m) のある高い壁
-        box(-1, 12, 10, 0.4, 1.5),
-        box(9, 12, 8, 0.4, 1.5),
-        // 行き止まり (+x 側だけが開いた高い壁の囲い)
-        box(-12.8, -6, 0.4, 6.4, 1.5),
-        box(-10.6, -9, 4.4, 0.4, 1.5),
-        box(-10.6, -3, 4.4, 0.4, 1.5),
-      ],
+      obstacles: SIGHT_DETOUR_OBSTACLES,
       landmarks: cornerLandmarks(15, 15),
       food: {
         count: 5,
@@ -131,6 +153,49 @@ export const SCENARIOS: Scenario[] = [
           { center: { x: -11.4, z: -6 }, radius: 0.8 }, // 行き止まりの奥
         ],
       },
+    },
+    spawn: at({ x: 0, z: -10 }, Math.PI / 2),
+  },
+  // ---------- (AF-2) 目的座標の無い施設 (docs/DESIGN_AFFORDANCE.md §9.1)。餌を置かない ----------
+  {
+    id: 'empty-field',
+    name: '何もない広場 (餌なし)',
+    purpose:
+      '(AF-2) 障害物も餌も無い広場。目的を外から与えない状態で、身体・知覚・内部状態だけから探索・移動・注視・休息がどう生じるかを見る。外周の壁だけがある。',
+    duration: 180,
+    world: { width: 30, depth: 30, obstacles: [], landmarks: cornerLandmarks(15, 15), food: NO_FOOD },
+    spawn: at({ x: 0, z: 0 }),
+  },
+  {
+    id: 'sight-detour-nofood',
+    name: '見通しと回り込み (餌なし)',
+    purpose:
+      '(AF-2) 「見通しと回り込み」と同じ配置で、餌だけを置かない。低い壁・中くらいの壁・高い柱・狭い隙間・行き止まりに対して、目的が無いときの反応 (近づく・覗く・沿って動く・離れる) を見る。',
+    duration: 180,
+    world: { width: 30, depth: 30, obstacles: SIGHT_DETOUR_OBSTACLES, landmarks: cornerLandmarks(15, 15), food: NO_FOOD },
+    spawn: at({ x: 0, z: -10 }, Math.PI / 2),
+  },
+  {
+    id: 'gap-room',
+    name: '隙間と低い壁の部屋 (餌なし)',
+    purpose:
+      '(AF-2) 体の幅に対して広さの違う隙間 (0.5・0.65・0.8・1.2・2.0m) のある高い壁と、高さの違う低い壁 (0.25・0.5m) の部屋。餌は置かない。サル型 (体の幅 0.7m) は 0.65m の隙間を通れず、ネコ型 (0.6m) は通れる。隙間の幅 ÷ 体の幅・面の高さ ÷ 目の高さと、振る舞いの関係を見る。',
+    duration: 180,
+    world: {
+      width: 30,
+      depth: 30,
+      obstacles: [
+        // 中央を横切る高い壁 (1.5m) と、幅の違う 5 つの隙間 [中心の x, 幅]
+        ...wallWithGaps(2, 30, [[-10, 2.0], [-5, 1.2], [0, 0.8], [5, 0.65], [10, 0.5]], 1.5),
+        // 南側: 低い壁 0.25m (両種とも越えて見えるが通れない) と、中くらいの壁 0.5m (サル型だけが近づくと越えて見える)
+        box(-6, -5, 8, 0.4, 0.25),
+        box(6, -5, 8, 0.4, 0.5),
+        // 北側: 視線と通行を遮る高い柱
+        box(-6, 9, 2, 2, 2),
+        box(6, 9, 2, 2, 2),
+      ],
+      landmarks: cornerLandmarks(15, 15),
+      food: NO_FOOD,
     },
     spawn: at({ x: 0, z: -10 }, Math.PI / 2),
   },
