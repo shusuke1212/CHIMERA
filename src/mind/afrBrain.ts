@@ -9,7 +9,7 @@ import type { DriveInput } from './drives';
 import type { QLearner } from './learner';
 import type { OptionId } from './options';
 import type { Percept } from './perception';
-import { SpaceBelief, type SpaceChannel } from './spaceBelief';
+import { SpaceBelief, TALL, type SpaceChannel } from './spaceBelief';
 import { assessCell, type CellAssessment } from './traversal';
 
 /**
@@ -68,6 +68,24 @@ export const AFR = {
   changeEvidence: 0.5,
   /** 観察用の区分の目安 (判断には使わない): 欲求のずれがこれ以上なら「理由はあった」 */
   needObserve: 0.5,
+  /**
+   * (dev.16) 情報獲得の予測の方式 (§14)。
+   * 'sightline' = 自分の目の高さと、記憶している面の高さから、地面への視線が通るかで「識別できる区画」を予測する (既定)。
+   * 'v1' = dev.15 の方式 (視線が通った証拠の連なりだけで数え、面の高さによる死角を考えない)。修正前の再現・比較用
+   */
+  infoModel: 'sightline' as 'sightline' | 'v1',
+  /** (dev.16) 検証用: 候補ごとに、識別できると予測した区画と死角とした区画、見る位置を記録する (判断には使わない。既定 OFF) */
+  keepViews: false,
+  /**
+   * (dev.16) 発見の見込みの方式 (§14)。
+   * 'searched' = 識別できる条件で見た (足元が見えた) のに無かった区画と、見つけた数から、存在の見込みを推定する。見つけた餌に届いた割合も経験から推定する (既定)。
+   * 'v1' = dev.15 の方式 (判断できるようになった区画の数で割る。見つけた餌には必ず届くとみなす)。修正前の再現・比較用
+   */
+  findModel: 'searched' as 'searched' | 'v1',
+  /** 自分の足元の知覚の性質: 地面近くのこの高さの点が見えれば、その区画の足元が見える (perception の groundView と同じ。m) */
+  groundSightHeight: 0.2,
+  /** 見つけた食べ物に届く見込みの事前の値 (1 回分の経験: 届いた数 / 見つけた数。何も知らない半々) */
+  reachPrior: { reached: 1, found: 2 },
 };
 
 export type AfrTerm = 'cost' | 'rest' | 'info' | 'eat' | 'inst';
@@ -95,6 +113,15 @@ export interface AfrDetail {
   total: number;
   /** 食べる見込みの対象と、その確からしさ (存在の見込み)。via: この行動の中 / 次の移動で */
   eat: { id: string; p: number; via: 'path' | 'next' } | null;
+  /**
+   * (dev.16) 情報の予測の根拠 (§14.1): 識別できると予測した区画のうち、見通せると分かっている区画を通して足元が見える (clear) /
+   * 中身の分からない区画の手前の 1 区画 (frontier)、記憶している面の高さによる死角で数えなかった区画 (shadow)
+   */
+  basis?: { clear: number; frontier: number; shadow: number };
+  /** (dev.16) まだ見ていない所で食べ物を見つける見込み: 新しく見る区画 (補正後)、見つかる見込み、届く見込み、食べたときの改善 (動機) */
+  find?: { n: number; pFind: number; pReach: number; stake: number } | null;
+  /** (検証用、AFR.keepViews のときだけ) 予測した区画・死角とした区画・見る位置 */
+  views?: { cells: number[]; shadow: number[]; points: Vec2[] };
 }
 
 export type AfrEnd = 'completed' | 'edge' | 'better' | 'infeasible' | 'event' | 'ate';
@@ -168,6 +195,13 @@ export interface AfrSummary {
   foodGain: number;
   /** 選んだ行動の見込みの所要時間の平均 (種類別、秒) */
   meanT: Record<AfKind, number | null>;
+  /** (dev.16) 情報の予測と発見の見込みの方式、発見の経験、見つけた食べ物に届く見込み */
+  infoModel: string;
+  findModel: string;
+  searched: number;
+  unconfirmed: number;
+  reached: number;
+  reachRate: number;
 }
 
 const KINDS: AfKind[] = ['move', 'back', 'turn', 'stand', 'rest'];
@@ -204,6 +238,17 @@ export class AfrBrain extends AfBrain {
   private readonly gainsSeen: number[] = [];
   private foodsFound = 0;
   private ateCount = 0;
+  /**
+   * (dev.16) 発見の経験 (§14.2)。区画ごとに: 識別できる条件で見た (足元が見えた) のに食べ物が無かった / 視野の方向だが遮られて確認できなかった。
+   * どちらも区画ごとに 1 回だけ数える (同じ所を見直しても、独立した探索の経験は増えない)
+   */
+  private searched!: Uint8Array;
+  private unconfirmed!: Uint8Array;
+  private searchedCount = 0;
+  private unconfirmedCount = 0;
+  /** 見つけた食べ物のうち、食べられた (届いた) 数 */
+  private reachedCount = 0;
+  private readonly foundIds = new Set<string>();
   private determinedCount = 0;
   private structureChanges = 0;
   private foodGone = 0;
@@ -238,6 +283,8 @@ export class AfrBrain extends AfBrain {
     super(profile, learner, world, energy01);
     this.determined = new Uint8Array(this.space.size);
     this.confirmedAt = new Float64Array(this.space.size).fill(-Infinity);
+    this.searched = new Uint8Array(this.space.size);
+    this.unconfirmed = new Uint8Array(this.space.size);
     this.space.listener = (ch, i) => this.onEvidence(ch, i);
   }
 
@@ -253,9 +300,36 @@ export class AfrBrain extends AfBrain {
     return (pr.events + v.events) / (pr.time + v.time);
   }
 
-  /** 判断できるようになった区画あたり、食べ物を見つける見込み (経験 + 生まれつきの見込み 1 回分) */
+  /**
+   * 区画あたりの食べ物の存在の見込み (経験 + 生まれつきの見込み 1 回分)。
+   * 'searched': 識別できる条件で見た区画 (足元が見えた区画) だけを分母にする。確認できなかった区画・まだ見ていない区画は、存在しない証拠にしない。
+   * 'v1': 判断できるようになった区画 (面や接触で判断した区画も含む) を分母にする (dev.15)
+   */
   foodFindRate(): number {
-    return (AFR.foodFindPrior.found + this.foodsFound) / (AFR.foodFindPrior.cells + this.determinedCount);
+    const searched = AFR.findModel === 'v1' ? this.determinedCount : this.searchedCount;
+    return (AFR.foodFindPrior.found + this.foodsFound) / (AFR.foodFindPrior.cells + searched);
+  }
+
+  /** 見つけた食べ物に届く (食べられる) 見込み。'v1' では常に 1 (根拠のない仮定) */
+  reachRate(): number {
+    if (AFR.findModel === 'v1') return 1;
+    return (AFR.reachPrior.reached + this.reachedCount) / (AFR.reachPrior.found + this.foodsFound);
+  }
+
+  /** n 区画を新しく識別できる条件で見たときに、少なくとも 1 個の食べ物を見つける見込み (存在の見込みから。'v1' は dev.15 の近似) */
+  findChance(n: number): number {
+    const l = this.foodFindRate();
+    return AFR.findModel === 'v1' ? Math.min(1, l * n) : 1 - Math.exp(-l * n);
+  }
+
+  /** 区画が判断できるようになったか (観察用) */
+  isDetermined(i: number): boolean {
+    return this.determined[i] === 1;
+  }
+
+  /** 発見の経験 (表示・観察用) */
+  findExperience(): { found: number; reached: number; searched: number; unconfirmed: number; determined: number } {
+    return { found: this.foodsFound, reached: this.reachedCount, searched: this.searchedCount, unconfirmed: this.unconfirmedCount, determined: this.determinedCount };
   }
 
   /** 食べ物 1 個で得られるエネルギーの見込み (最大に対する割合) */
@@ -308,6 +382,12 @@ export class AfrBrain extends AfBrain {
       foodFind: this.foodFindRate(),
       foodGain: this.foodGain(),
       meanT,
+      infoModel: AFR.infoModel,
+      findModel: AFR.findModel,
+      searched: this.searchedCount,
+      unconfirmed: this.unconfirmedCount,
+      reached: this.reachedCount,
+      reachRate: this.reachRate(),
     };
   }
 
@@ -353,6 +433,7 @@ export class AfrBrain extends AfBrain {
     // 自分が食べたことによる消失は「変わった」には数えない
     this.foods.delete(foodId);
     this.ateCount++;
+    if (this.foundIds.delete(foodId)) this.reachedCount++;
     this.ateFlag = true;
   }
 
@@ -403,6 +484,32 @@ export class AfrBrain extends AfBrain {
       }
     }
     sb.observe(p);
+    // (dev.16) 発見の経験: 足元が見えた区画 (食べ物があれば見えたはずの条件) で、食べ物が見えなかった区画を「探した」とする。
+    // 視野の方向でも面に遮られて足元が見えなかった区画は「確認できなかった」で、存在しない証拠にはしない (§14.2)
+    if (p.floor) {
+      const f = p.floor;
+      const cols = Math.ceil(sb.width / f.cellSize);
+      const foodCells = new Set<number>();
+      for (const o of p.visible) if (o.kind === 'food') for (const j of sb.cellsWithin(o.pos, sb.cellSize)) foodCells.add(j);
+      for (let k = 0; k < f.cells.length; k++) {
+        const c = f.cells[k] % cols;
+        const r = Math.floor(f.cells[k] / cols);
+        const i = sb.cellOf({ x: -sb.width / 2 + (c + 0.5) * f.cellSize, z: -sb.depth / 2 + (r + 0.5) * f.cellSize });
+        if (i < 0 || this.searched[i]) continue;
+        if (f.visible[k]) {
+          if (foodCells.has(i)) continue;
+          this.searched[i] = 1;
+          this.searchedCount++;
+          if (this.unconfirmed[i]) {
+            this.unconfirmed[i] = 0;
+            this.unconfirmedCount--;
+          }
+        } else if (!this.unconfirmed[i]) {
+          this.unconfirmed[i] = 1;
+          this.unconfirmedCount++;
+        }
+      }
+    }
     // 判断できるようになった区画 (新しく分かったこと) と、構造の再確認の経過時間
     const cap = this.caps.walk;
     for (const i of this.direct) {
@@ -432,6 +539,7 @@ export class AfrBrain extends AfBrain {
       if (!f) {
         this.foods.set(o.id, { id: o.id, pos: { ...o.pos }, firstSeen: t, lastSeen: t, seen: 1, gone: false });
         this.foodsFound++;
+        this.foundIds.add(o.id);
         this.eventFlag = '食べ物が見えた';
         continue;
       }
@@ -712,35 +820,78 @@ export class AfrBrain extends AfBrain {
     const vS = this.volatility('structure');
     const own = sb.cellOf(p.pos);
     const half = Math.min(Math.PI, b.headRange + (s.fovDeg * Math.PI) / 360);
-    const views = new Map<string, { cells: Set<number>; recheck: Map<number, number> }>();
-    /** その位置・向きから見て、判断できるようになると見込む区画 (証拠の連なりだけで数える。§11.4) と、変わっていたと分かる見込み */
-    const view = (pos: Vec2, facing: number, outsideOf?: number) => {
+    type View = { cells: Set<number>; recheck: Map<number, number>; clear: Set<number>; frontier: Set<number>; shadow: Set<number> };
+    const views = new Map<string, View>();
+    const E = s.eyeHeight;
+    const TG = AFR.groundSightHeight;
+    /**
+     * その位置・向きから見て、判断できるようになると見込む区画と、変わっていたと分かる見込み。
+     * 'sightline' (§14.1): 識別には足元が見えることが要る。目の高さ E から地面近く (TG) の点への視線が、記憶している面 (高さ h) を越えるかを、
+     *   区画ごとに「これまでの面の傾き (h − E) / 距離 の最大」と比べて決める。中身の分からない区画 (面も、見通せた証拠も無い) は、
+     *   そこまで視線が通ればその区画自体は見える (床か面かが分かる) が、その先は根拠が無いので数えない。
+     * 'v1' (dev.15): 面の高さによる死角を考えない。
+     */
+    const view = (pos: Vec2, facing: number, outsideOf?: number): View => {
       const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)}`;
       let v = views.get(key);
       if (v) return v;
-      v = { cells: new Set(), recheck: new Map() };
+      v = { cells: new Set(), recheck: new Map(), clear: new Set(), frontier: new Set(), shadow: new Set() };
       const n = AFR.viewRays;
       const dTheta = (2 * half) / n;
+      const sight = AFR.infoModel === 'sightline';
+      const self = sight ? sb.cellOf(pos) : own;
       for (let r = 0; r < n; r++) {
         const ang = facing - half + (r + 0.5) * dTheta;
         if (outsideOf !== undefined && Math.abs(wrapAngle(ang - outsideOf)) <= half) continue;
         const ux = Math.cos(ang);
         const uz = Math.sin(ang);
         let last = -1;
+        let slope = -Infinity;
         for (let d = 0.25; d <= AFR.floorRange; d += 0.25) {
           const i = sb.cellOf({ x: pos.x + ux * d, z: pos.z + uz * d });
           if (i < 0) break;
-          if (i === last || i === own) continue;
+          if (i === last || i === self) continue;
           last = i;
-          const tall = sb.surfaceHeight[i] >= s.eyeHeight && sb.evidence('surface', i, t) >= 0.3;
-          if (!this.determined[i] && A(i).passability === 'unknown') {
-            v.cells.add(i);
-            // 見通せるか分からない未知の区画の先は数えない (視線が通った証拠があれば先へ)
-            if (sb.evidence('ray', i, t) < 0.05) break;
-          } else if (this.confirmedAt[i] > -Infinity) {
+          if (!sight) {
+            const tall = sb.surfaceHeight[i] >= s.eyeHeight && sb.evidence('surface', i, t) >= 0.3;
+            if (!this.determined[i] && A(i).passability === 'unknown') {
+              v.cells.add(i);
+              // 見通せるか分からない未知の区画の先は数えない (視線が通った証拠があれば先へ)
+              if (sb.evidence('ray', i, t) < 0.05) break;
+            } else if (this.confirmedAt[i] > -Infinity) {
+              v.recheck.set(i, 1 - Math.exp(-vS * (t - this.confirmedAt[i])));
+            }
+            if (tall) break;
+            continue;
+          }
+          const surf = sb.evidence('surface', i, t) > 0.05;
+          const h = surf ? Math.min(sb.surfaceHeight[i], TALL) : 0;
+          // この区画の足元 (区画の中心の地面近くの点。知覚と同じ) への視線が、手前の面を越えるか。面のある区画は、面の上端が見えるか
+          const cc = sb.cellCenter(i);
+          const dc = Math.hypot(cc.x - pos.x, cc.z - pos.z);
+          // 足元が見えるのは、区画の中心が足元の知覚の距離 (6m) の中にあるときだけ (知覚と同じ条件)
+          const seen = surf ? (h - E) / d > slope : dc <= AFR.floorRange && (TG - E) / dc > slope;
+          const und = !this.determined[i] && A(i).passability === 'unknown';
+          if (und) {
+            if (seen) v.cells.add(i);
+            else if (surf || dc <= AFR.floorRange) v.shadow.add(i);
+          } else if (seen && this.confirmedAt[i] > -Infinity) {
             v.recheck.set(i, 1 - Math.exp(-vS * (t - this.confirmedAt[i])));
           }
-          if (tall) break;
+          if (surf) {
+            if (h >= E) break;
+            // 面は区画のどこにあるか分からないので、視線が区画を出る所まで面があるとみなす (遮る側に見積もる)
+            slope = Math.max(slope, (h - E) / exitDistance(pos, ux, uz, cc, sb.cellSize / 2));
+            continue;
+          }
+          // 接触・進めなかった証拠だけがある区画は、高さが分からない遮りとして扱い、その先は数えない
+          if (sb.evidence('contact', i, t) > 0.05 || sb.evidence('stall', i, t) > 0.05) break;
+          const known = this.determined[i] || sb.evidence('ray', i, t) >= 0.05 || sb.evidence('floor', i, t) > 0.05 || sb.evidence('passed', i, t) > 0.05;
+          if (!known) {
+            if (und && seen) v.frontier.add(i);
+            break;
+          }
+          if (und && seen) v.clear.add(i);
         }
       }
       views.set(key, v);
@@ -808,6 +959,8 @@ export class AfrBrain extends AfBrain {
       rest: boolean;
       cells: Set<number>;
       recheck: number;
+      basis: { clear: number; frontier: number; shadow: number };
+      views?: AfrDetail['views'];
       eat: AfrDetail['eat'];
       eatT: number;
     };
@@ -815,14 +968,22 @@ export class AfrBrain extends AfBrain {
     const viewOf = (pts: { pos: Vec2; facing: number }[], outsideOf?: number) => {
       const cells = new Set<number>();
       const rc = new Map<number, number>();
+      const clear = new Set<number>();
+      const frontier = new Set<number>();
+      const shadow = new Set<number>();
       for (const q of pts) {
         const v = view(q.pos, q.facing, outsideOf);
         for (const i of v.cells) cells.add(i);
         for (const [i, x] of v.recheck) rc.set(i, x);
+        for (const i of v.clear) clear.add(i);
+        for (const i of v.frontier) frontier.add(i);
+        for (const i of v.shadow) shadow.add(i);
       }
       let recheck = 0;
       for (const x of rc.values()) recheck += x;
-      return { cells, recheck };
+      for (const i of cells) shadow.delete(i);
+      const views = AFR.keepViews ? { cells: [...cells], shadow: [...shadow], points: pts.map((q) => q.pos) } : undefined;
+      return { cells, recheck, basis: { clear: clear.size, frontier: frontier.size, shadow: shadow.size }, views };
     };
     const sweep = (4 * b.headRange) / b.headTurnRate;
     const here = viewOf([{ pos: p.pos, facing: p.heading }]);
@@ -881,7 +1042,7 @@ export class AfrBrain extends AfBrain {
         for (let u = AFR.viewpointSpacing; u < L; u += AFR.viewpointSpacing) pts.push({ pos: { x: p.pos.x + ux * u, z: p.pos.z + uz * u }, facing });
         pts.push({ pos: { x: p.pos.x + ux * L, z: p.pos.z + uz * L }, facing });
       }
-      const vw = ok ? viewOf(pts) : { cells: new Set<number>(), recheck: 0 };
+      const vw = ok ? viewOf(pts) : { cells: new Set<number>(), recheck: 0, basis: { clear: 0, frontier: 0, shadow: 0 }, views: undefined };
       const T = ok ? L / v + v / b.accel : AFR.evaluateEvery;
       // 食べる見込み: この運動の道筋で口が届く食べ物、または終えた位置から確かに通れる直線で届く食べ物 (行動の 1 つ先まで。§11.2)
       let eat: AfrDetail['eat'] = null;
@@ -930,6 +1091,8 @@ export class AfrBrain extends AfBrain {
         rest: false,
         cells: vw.cells,
         recheck: vw.recheck,
+        basis: vw.basis,
+        views: vw.views,
         eat,
         eatT,
       });
@@ -960,11 +1123,32 @@ export class AfrBrain extends AfBrain {
         for (const i of r.cells) if (x.U.has(i)) hit++;
         inst = Math.max(inst, x.stake * Math.min(1, (ratio * hit) / x.U.size));
       }
-      // 見たことのない所で食べ物が見つかる見込み (経験から推定。§11.4 の 1)
-      inst += Math.min(1, lambda * ratio * r.cells.size) * stakeNow;
+      // 見たことのない所で食べ物が見つかる見込み (経験から推定。§11.4 の 1、§14.2)。
+      // 動機 (食べたときの改善 stakeNow) と、見つかる見込み・届く見込みは別に求めて掛ける (空腹で見込みは上がらない)
+      let find: AfrDetail['find'] = null;
+      if (AFR.findModel === 'v1') {
+        inst += Math.min(1, lambda * ratio * r.cells.size) * stakeNow;
+      } else {
+        const pFind = this.findChance(ratio * r.cells.size);
+        const pReach = this.reachRate();
+        inst += pFind * pReach * stakeNow;
+        find = { n: ratio * r.cells.size, pFind, pReach, stake: stakeNow };
+      }
       const o = outcome({ T: r.T, Tmove: r.T, dist: r.dist, run: r.run, rest: r.rest, learn: expected, eatP: r.eat?.p ?? 0, eatT: r.eatT, inst });
       const value = AFR.valueBasis === 'rate' ? o.total / Math.max(r.T, 1e-3) : o.total;
-      const detail: AfrDetail = { T: r.T, L: r.c.kind === 'move' || r.c.kind === 'back' ? r.dist : 0, cells: r.cells.size, recheck: r.recheck, expected, gains: o.gains, total: o.total, eat: r.eat };
+      const detail: AfrDetail = {
+        T: r.T,
+        L: r.c.kind === 'move' || r.c.kind === 'back' ? r.dist : 0,
+        cells: r.cells.size,
+        recheck: r.recheck,
+        expected,
+        gains: o.gains,
+        total: o.total,
+        eat: r.eat,
+        basis: r.basis,
+        find,
+        views: r.views,
+      };
       this.lastDetail.set(r.c.key, detail);
       out.push({
         ...r.c,
@@ -980,6 +1164,15 @@ export class AfrBrain extends AfBrain {
     this.lastCandidates = [...out].sort((a, c) => c.value - a.value);
     return out;
   }
+}
+
+/** 点 pos から向き (ux, uz) の半直線が、中心 c・半幅 hw の正方形の区画を出る距離 */
+function exitDistance(pos: Vec2, ux: number, uz: number, c: Vec2, hw: number): number {
+  let tx = Infinity;
+  let tz = Infinity;
+  if (Math.abs(ux) > 1e-12) tx = ((ux > 0 ? c.x + hw : c.x - hw) - pos.x) / ux;
+  if (Math.abs(uz) > 1e-12) tz = ((uz > 0 ? c.z + hw : c.z - hw) - pos.z) / uz;
+  return Math.max(1e-3, Math.min(tx, tz));
 }
 
 function clamp01(x: number): number {

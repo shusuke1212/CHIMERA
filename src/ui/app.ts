@@ -815,7 +815,7 @@ export class LabApp {
         describeAf(x) + (act && x.key === act.key ? ' ◀実行中' : '') + (x.feasibility > 0 ? '' : ' (成り立たない)'),
         x.kind === 'move' || x.kind === 'back' ? `${f(x.knownFree, 1)}m / ${f(d.L, 1)}m` : '—',
         f(d.T, 1),
-        `${d.cells} + ${f(d.recheck, 1)} → ${f(d.expected, 0)}`,
+        `${d.cells}${d.basis ? ` (死角 ${d.basis.shadow})` : ''} + ${f(d.recheck, 1)} → ${f(d.expected, 0)}`,
         d.eat ? `${(d.eat.p * 100).toFixed(0)}% (${d.eat.via === 'path' ? 'この運動の中' : '次の移動で'})` : '—',
         ...terms.map((t) => k3(d.gains[t])),
         k3(x.value),
@@ -854,7 +854,23 @@ export class LabApp {
     const s = b.afrSummary();
     add('予測の補正 (同じ試行の中だけ)', `分かる量 移動 ×${f(s.cellRatio.move)} / 止まって見る ×${f(s.cellRatio.stand)}、歩く距離 ×${f(s.distRatio.walk)}、エネルギーの消費 ×${f(s.energyScale)}`);
     add('変わりやすさの推定', `構造 ${s.volatility.structure.toExponential(1)}/秒 (変化 ${s.structureChanges}) / 食べ物 ${s.volatility.food.toExponential(1)}/秒 (消失 ${s.foodGone})`);
-    add('食べ物の見込み (経験から)', `区画あたり見つかる ${s.foodFind.toExponential(1)} (見つけた ${s.foodsFound}) / 1 個のエネルギー ${f(s.foodGain)} (食べた ${s.ate})`);
+    const fx = b.findExperience();
+    const area = b.space.cellSize * b.space.cellSize;
+    add(
+      '食べ物の存在の見込み (経験から)',
+      AFR.findModel === 'v1'
+        ? `区画あたり見つかる ${s.foodFind.toExponential(1)} (見つけた ${s.foodsFound} / 判断した区画 ${fx.determined}。dev.15 の方式)`
+        : `1m² あたり ${(s.foodFind / area).toExponential(1)} (見つけた ${fx.found} / 識別できる条件で見た区画 ${fx.searched}。確認できなかった区画 ${fx.unconfirmed} とまだ見ていない所は、無い証拠にしない)`,
+    );
+    add('見つけた食べ物に届く見込み (経験から)', AFR.findModel === 'v1' ? '1 とみなす (dev.15 の方式)' : `${f(b.reachRate())} (届いた ${fx.reached} / 見つけた ${fx.found})`);
+    const cf = act ? b.lastDetail.get(act.key)?.find : null;
+    add(
+      '選んだ行動で、まだ見ていない所に食べ物を見つける見込み',
+      cf ? `${f(cf.pFind, 3)} (新しく見る区画 ${f(cf.n, 0)}) × 届く見込み ${f(cf.pReach)} × 食べたときの改善 (動機) ${k3(cf.stake)}/1000` : '—',
+    );
+    add('1 個のエネルギーの見込み', `${f(s.foodGain)} (食べた ${s.ate})`);
+    const cb = act ? b.lastDetail.get(act.key)?.basis : null;
+    if (cb) add('選んだ行動の情報の予測の根拠', `見通せる区画を通して足元が見える ${cb.clear} / 中身の分からない区画の手前 ${cb.frontier} / 記憶している面の高さによる死角で数えない ${cb.shadow}`);
     add('新しく分かった区画', `${s.determined}`);
     const t = b.lastPercept?.time ?? 0;
     const foods = [...b.foods.values()].map((x) => {
@@ -873,6 +889,7 @@ export class LabApp {
         { class: 'legend' },
         'すべて個体の知覚と記憶による値です (真の地形・真の餌ではありません)。各項は、同じ時間何もしなかった場合と比べて、内部状態の全体のずれ D がどれだけ減る見込みか (負は増える) を表し、価値は合計 ÷ 見込み時間です。' +
           '運動は確かに通れると分かっている範囲の中だけで成り立ち、餌の推定位置を移動先にはしません。届くか判断できない餌は、届くかを確かめる情報に価値が付きます。' +
+          '新しく分かる区画は、自分の目の高さと記憶している面の高さから、足元への視線が通る区画だけを数えます (死角は数えません)。空腹は、食べたときの改善 (動機) を大きくしますが、食べ物が見つかる見込みは変えません。' +
           '評価式と数値は研究用の仮置きで、妥当性は検証の対象です (docs/DESIGN_AFR.md)。',
       ),
     ];

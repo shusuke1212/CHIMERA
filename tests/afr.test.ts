@@ -149,10 +149,100 @@ describe('(afr) research model: internal-state deviation with perception-bounded
     const cols = csv[0].split(',');
     const row = csv[1].split(',');
     expect(row.length).toBe(cols.length);
-    expect(cols.at(-1)).toBe('afr_mean_t_rest');
+    expect(cols.at(-1)).toBe('afr_reach_rate');
     expect(row[cols.indexOf('afr_determined')]).not.toBe('');
     const af3 = toCSV(runExperiment({ ...DEFAULT_CONFIG, scenarioId: 'empty-field', mindModel: 'af3', trials: 1, physiology: { ...P1 } })).split('\n')[1].split(',');
     expect(af3[cols.indexOf('afr_determined')]).toBe('');
     expect(() => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ablation: { head: false } }, 0)).toThrow();
+  });
+});
+
+describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
+  const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+  const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews };
+    Object.assign(AFR, patch);
+    try {
+      return f();
+    } finally {
+      Object.assign(AFR, saved);
+    }
+  };
+
+  it('reproduces dev.15 exactly with infoModel / findModel = v1 (the pre-fix afr is kept for comparison)', () => {
+    withAfr({ infoModel: 'v1', findModel: 'v1' }, () => {
+      expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('eb854fac-3600');
+      expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('b060860e-2692');
+      expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('23f13515-3600');
+    });
+  });
+
+  it('in front of a medium wall, tiny moves expect no floor behind the wall; every predicted cell is really visible (checked by the observer)', () => {
+    const scenario = {
+      id: 'afr-wall-check',
+      name: '検証用の壁',
+      purpose: 'test',
+      duration: 5,
+      world: {
+        width: 20,
+        depth: 20,
+        obstacles: [{ minX: -0.2, maxX: 0.2, minZ: -3, maxZ: 3, height: 0.5 }],
+        landmarks: [],
+        food: { count: 1, energy: 25, respawnDelay: 999, patches: [{ center: { x: -2.6, z: 0 }, radius: 0.05 }] },
+      },
+      spawn: { pos: { x: 0.9, z: 0 }, heading: Math.PI },
+    };
+    withAfr({ keepViews: true }, () => {
+      const sim = run({ scenario, scenarioId: scenario.id, species: 'monkey' }, 1);
+      const b = sim.agents[0].brain as AfrBrain;
+      while ((b.lastPercept?.time ?? 0) < 1) sim.step();
+      // 壁越しに食べ物は見えている (存在の認識) が、壁のすぐ裏の足元は見えていない
+      expect(b.foods.size).toBe(1);
+      const eye = b.profile.senses.eyeHeight;
+      let tiny = 0;
+      for (const [key, d] of b.lastDetail) {
+        if (!key.startsWith('m') || d.L === 0 || !d.views) continue;
+        for (const i of d.views.cells) {
+          const q = b.space.cellCenter(i);
+          // 見る位置は計算の再利用のため 0.25m 単位で丸めているので、足元の知覚の距離の境目だけその分の余裕を取る
+          expect(d.views.points.some((pt) => Math.hypot(q.x - pt.x, q.z - pt.z) <= AFR.floorRange + 0.2 && sim.world.visibleFrom(pt, eye, q))).toBe(true);
+        }
+        if (d.L < 0.3) {
+          tiny++;
+          expect(d.views.cells.filter((i) => b.space.cellCenter(i).x < -0.2 && Math.abs(b.space.cellCenter(i).z) < 3).length).toBe(0);
+        }
+        expect(d.basis!.clear + d.basis!.frontier).toBe(d.cells);
+      }
+      expect(tiny).toBeGreaterThan(0);
+    });
+  });
+
+  it('discovery expectation: only cells seen under identifiable conditions count as searched; hunger changes the motive, not the chance', () => {
+    const sim = run({ scenarioId: 'occluded-rooms', species: 'monkey' }, 1);
+    const b = sim.agents[0].brain as AfrBrain;
+    let checked = 0;
+    let last: unknown = null;
+    while (!sim.done) {
+      sim.step();
+      const x = b.findExperience();
+      // 同じ区画は 1 回だけ数える
+      expect(x.searched + x.unconfirmed).toBeLessThanOrEqual(b.space.size);
+      expect(b.foodFindRate()).toBeCloseTo((AFR.foodFindPrior.found + x.found) / (AFR.foodFindPrior.cells + x.searched), 12);
+      expect(b.reachRate()).toBeCloseTo((AFR.reachPrior.reached + x.reached) / (AFR.reachPrior.found + x.found), 12);
+      if (b.lastAf === last) continue;
+      last = b.lastAf;
+      for (const d of b.lastDetail.values()) {
+        if (!d.find) continue;
+        checked++;
+        // 見つかる見込みは、存在の見込みと新しく見る区画だけで決まる (空腹は入らない)
+        expect(d.find.pFind).toBeCloseTo(b.findChance(d.find.n), 12);
+        expect(d.find.pReach).toBeGreaterThan(0);
+        expect(d.find.pReach).toBeLessThanOrEqual(1);
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    const x = b.findExperience();
+    expect(x.searched).toBeGreaterThan(0);
+    expect(x.found).toBeGreaterThan(0);
   });
 });

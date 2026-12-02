@@ -71,7 +71,7 @@ describe('build info and experiment metadata', () => {
     // v0.2.0-dev.14 で末尾に追加 (AF-3 の観察)
     expect(cols.indexOf('af_rest_info_known')).toBe(cols.indexOf('afr_reason_info') - 1);
     // v0.2.0-dev.15 で末尾に追加 (afr の観察)
-    expect(cols.at(-1)).toBe('afr_mean_t_rest');
+    expect(cols.at(-1)).toBe('afr_reach_rate');
     expect(row.split(',').length).toBe(cols.length);
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });
