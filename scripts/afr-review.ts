@@ -12,6 +12,9 @@
  *   npx tsx scripts/afr-review.ts timeline <施設> [シード=1]    発見の見込みの時系列 (空腹・エネルギー・疲労・存在の見込み・発見の見込み・経験・行動と理由)
  *   npx tsx scripts/afr-review.ts load <施設> [試行数=3]        処理負荷の内訳と、候補の評価が選択にどれだけ関わったか (単独で実行する)
  *   npx tsx scripts/afr-review.ts stall <施設> [試行数=2]       移動の命令中に動けていない時間 (運動の失敗が信念に返らない問題、§14.8)
+ *   (dev.17、§15)
+ *   npx tsx scripts/afr-review.ts body <施設> [試行数=5]        身体の感覚 (進めないと感じたこと) の比較: v1 = dev.16 / held = dev.17
+ * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)
  * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
  */
 import { DEFAULT_CONFIG, createSimulation, runExperiment, type ExperimentConfig } from '../src/experiment/runner';
@@ -19,6 +22,7 @@ import { AFR, AFR_ENDS, AFR_STOPS, AfrBrain, type AfrSummary, type AfrTerm } fro
 import { assessCell, bodyCapabilities } from '../src/mind/traversal';
 import type { MindModel } from '../src/mind/mind';
 import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
+import { wrapAngle } from '../src/core/math';
 
 const [mode, scenarioId, nArg] = process.argv.slice(2);
 /** 修正の段階 (§14.4): [情報の予測, 発見の見込み] */
@@ -29,6 +33,7 @@ function setStage(st: Stage): void {
   AFR.findModel = STAGES[st][1];
 }
 setStage((process.env.AFR_STAGE as Stage | undefined) ?? 'C');
+AFR.bodySense = (process.env.AFR_BODY as 'v1' | 'held' | undefined) ?? 'held';
 const N = Number(nArg ?? (mode === 'sensitivity' ? 3 : 5));
 const phys = (id: string) => ({ ...PHYSIOLOGY_CONDITIONS.find((x) => x.id === id)! });
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
@@ -489,4 +494,80 @@ if (mode === 'stall') {
         }
     console.log(`| ${st} | ${f((100 * stuck) / total, 1)}% | ${loops} |`);
   }
+}
+
+if (mode === 'body') {
+  // (dev.17、§15) 身体の感覚の比較。同じ施設・シード・初期条件で、dev.16 (v1) と dev.17 (held) を比べる。速さ・反射の値は観察者のもので、個体には渡さない
+  console.log(`### ${scenarioId} 身体の感覚の比較 (${N} 試行、シード 1〜。v1 = dev.16、held = dev.17)`);
+  console.log(
+    '| 条件 | 移動の命令中に速さ 0 が 2 秒以上続いた時間 (秒/試行) | 最長の継続 (秒) | 同じ移動の連続の選び直し (成り立たない終わりの直後に同じ移動、回/試行) | 3 回以上続けて同じ移動を選んだ回数 | 命令の速さと実際の速さの差 (向きが合っている移動、平均 m/s) | 反射が速さを抑えたステップの割合 | 成り立たない終わりの直後: その移動の価値 選んだ時 → 直後 / 実現可能のまま | 新しく見た区画 | 食べた数 | 消費エネルギー | 生存時間 | 休む: 回/試行・平均の長さ・時間の割合 | 止まって見る: 回/試行・平均の長さ・時間の割合 | 進めないと感じた回数 (うち視覚で位置が分かった) |',
+  );
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const species of ['monkey', 'cat'] as const)
+    for (const ph of ['P0', 'P1'])
+      for (const bs of ['v1', 'held'] as const) {
+        AFR.bodySense = bs;
+        const acc = { zero: 0, longest: 0, same: 0, triple: 0, gap: 0, gapN: 0, lim: 0, cmd: 0, vSel: 0, vAfter: 0, vN: 0, feas: 0, cells: 0, ate: 0, spent: 0, surv: 0, rest: [0, 0], stand: [0, 0], restT: 0, standT: 0, held: 0, seen: 0 };
+        for (let k = 1; k <= N; k++) {
+          const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr', physiology: phys(ph) } as ExperimentConfig, k);
+          const ag = sim.agents[0] as unknown as { brain: AfrBrain; body: { reflexLimited: boolean; speed: number }; survey: { summary(): { newCells: number } }; energyUse: { spent: number }; stats: { foodEaten: number } };
+          const b = ag.brain;
+          let run = 0;
+          let last: unknown = null;
+          let streak = 0;
+          const selVal = new Map<string, number>();
+          while (!sim.done) {
+            sim.step();
+            const p = b.lastPercept!;
+            const a = b.afAction;
+            if (a && (a.kind === 'move' || a.kind === 'back')) {
+              acc.cmd++;
+              if (ag.body.reflexLimited) acc.lim++;
+              if (Math.abs(p.speed ?? 0) < 0.05) {
+                run += p.dt;
+                if (run > 2) acc.zero += p.dt;
+                acc.longest = Math.max(acc.longest, run);
+              } else run = 0;
+              const dir = a.kind === 'back' ? p.heading : a.direction;
+              if (Math.abs(wrapAngle(dir - p.heading)) < 0.05) {
+                acc.gap += Math.max(0, Math.abs(a.speed) - Math.abs(p.speed ?? 0));
+                acc.gapN++;
+              }
+            } else run = 0;
+            if (a?.kind === 'rest') acc.restT += p.dt;
+            if (a?.kind === 'stand') acc.standT += p.dt;
+            const d = b.lastAf;
+            if (!d || d === last) continue;
+            last = d;
+            if (d.reason === 'infeasible' && d.from) {
+              const prev = d.candidates.find((c) => c.key === d.from);
+              if (prev && selVal.has(d.from)) {
+                acc.vSel += selVal.get(d.from)!;
+                acc.vAfter += prev.value;
+                acc.vN++;
+                if (prev.feasibility > 0) acc.feas++;
+              }
+              if (d.chosen.key === d.from) acc.same++;
+            }
+            streak = d.from && d.chosen.key === d.from ? streak + 1 : 0;
+            if (streak === 2) acc.triple++;
+            selVal.set(d.chosen.key, d.chosen.value);
+            if (d.chosen.kind === 'rest') acc.rest[0]++;
+            if (d.chosen.kind === 'stand') acc.stand[0]++;
+          }
+          const m = sim.finalize().agents[0];
+          acc.cells += ag.survey.summary().newCells;
+          acc.ate += ag.stats.foodEaten;
+          acc.spent += ag.energyUse.spent;
+          acc.surv += m.survivalTime;
+          const sm = b.afrSummary();
+          acc.held += sm.held;
+          acc.seen += sm.heldSeen;
+        }
+        const per = (x: number, d = 1) => f(x / N, d);
+        console.log(
+          `| ${species} ${ph} ${bs} | ${per(acc.zero)} | ${f(acc.longest)} | ${per(acc.same)} | ${per(acc.triple)} | ${f(acc.gap / acc.gapN, 3)} | ${f((100 * acc.lim) / acc.cmd, 1)}% | ${f(acc.vSel / acc.vN, 3)} → ${f(acc.vAfter / acc.vN, 3)} / ${acc.feas}/${acc.vN} | ${per(acc.cells, 0)} | ${per(acc.ate)} | ${per(acc.spent)} | ${per(acc.surv, 0)} | ${per(acc.rest[0])}・${f(acc.restT / Math.max(1, acc.rest[0]))} 秒・${f((100 * acc.restT) / acc.surv, 0)}% | ${per(acc.stand[0])}・${f(acc.standT / Math.max(1, acc.stand[0]))} 秒・${f((100 * acc.standT) / acc.surv, 0)}% | ${per(acc.held)} (${per(acc.seen)}) |`,
+        );
+      }
+  AFR.bodySense = 'held';
 }

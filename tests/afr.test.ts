@@ -120,7 +120,9 @@ describe('(afr) research model: internal-state deviation with perception-bounded
     expect(usedRatio).toBeGreaterThan(0);
     const perCell = (brain.space.cellSize * brain.space.cellSize) / (Math.PI * AFR.floorRange * AFR.floorRange);
     // 好奇心が満たされた量 = 新しく分かったこと (判断できるようになった区画・変化・消失) の数 × 1 区画あたりの量 (見直しだけでは満たされない)
-    expect(satisfied).toBeCloseTo((s.determined + s.structureChanges + s.foodGone) * perCell, 6);
+    // (最後のステップで分かった分は、次の内部状態の更新で使われる前に試行が終わるので、未使用の分として足す)
+    const unused = (brain as unknown as { learnedPending: number }).learnedPending * perCell;
+    expect(satisfied + unused).toBeCloseTo((s.determined + s.structureChanges + s.foodGone) * perCell, 6);
     // 静止した施設: 再確認で変わっていないので、構造の変わりやすさの推定は事前の値より下がる
     expect(s.volatility.structure).toBeLessThan(AFR.volatilityPrior.structure.events / AFR.volatilityPrior.structure.time);
     // 予測と結果の差が補正に入り、次の判断の見込みに使われる
@@ -149,7 +151,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
     const cols = csv[0].split(',');
     const row = csv[1].split(',');
     expect(row.length).toBe(cols.length);
-    expect(cols.at(-1)).toBe('afr_reach_rate');
+    expect(cols.at(-1)).toBe('afr_held_seen');
     expect(row[cols.indexOf('afr_determined')]).not.toBe('');
     const af3 = toCSV(runExperiment({ ...DEFAULT_CONFIG, scenarioId: 'empty-field', mindModel: 'af3', trials: 1, physiology: { ...P1 } })).split('\n')[1].split(',');
     expect(af3[cols.indexOf('afr_determined')]).toBe('');
@@ -160,7 +162,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
 describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
   const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
-    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews };
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense };
     Object.assign(AFR, patch);
     try {
       return f();
@@ -170,7 +172,7 @@ describe('(afr dev.16) information prediction from sight lines and discovery exp
   };
 
   it('reproduces dev.15 exactly with infoModel / findModel = v1 (the pre-fix afr is kept for comparison)', () => {
-    withAfr({ infoModel: 'v1', findModel: 'v1' }, () => {
+    withAfr({ infoModel: 'v1', findModel: 'v1', bodySense: 'v1' }, () => {
       expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('eb854fac-3600');
       expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('b060860e-2692');
       expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('23f13515-3600');
@@ -244,5 +246,45 @@ describe('(afr dev.16) information prediction from sight lines and discovery exp
     const x = b.findExperience();
     expect(x.searched).toBeGreaterThan(0);
     expect(x.found).toBeGreaterThan(0);
+  });
+});
+
+describe('(afr dev.17) the body sense: commanded vs actual speed is a perception of the present situation, used in prediction', () => {
+  const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('reproduces dev.16 exactly with bodySense = v1 (the pre-fix afr is kept for comparison)', () => {
+    const saved = AFR.bodySense;
+    AFR.bodySense = 'v1';
+    try {
+      expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('24970d6c-3600');
+      expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('92ad6d87-2834');
+      expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('c9a5c581-3600');
+    } finally {
+      AFR.bodySense = saved;
+    }
+  });
+
+  it('feels being held only from its own command and speed, keeps it only near the body, and never chooses a move the held percept rules out', () => {
+    const sim = run({ scenarioId: 'sight-detour', species: 'monkey' }, 1);
+    const b = sim.agents[0].brain as AfrBrain;
+    const r = b.profile.body.radius;
+    let last: unknown = null;
+    let checked = 0;
+    while (!sim.done) {
+      sim.step();
+      const p = b.lastPercept!;
+      // 体の感覚は今の状況の知覚: 体から離れた所の知覚は残らない
+      for (const h of b.held) expect(Math.hypot(h.pos.x - p.pos.x, h.pos.z - p.pos.z)).toBeLessThanOrEqual(r + AFR.heldRange + 1e-9);
+      if (b.lastAf === last) continue;
+      last = b.lastAf;
+      const c = b.lastAf!.chosen;
+      if (c.kind !== 'move' && c.kind !== 'back') continue;
+      const motion = c.kind === 'back' ? p.heading + Math.PI : c.direction;
+      // 進めないと感じている向きの移動は、成り立つ運動として選ばれない (評価値の減点ではなく、確かに進める距離の予測による)
+      expect(b.heldFree(p.pos, motion)).toBeGreaterThan(AFR.minMove);
+      if (b.held.length) checked++;
+    }
+    expect(b.afrSummary().held).toBeGreaterThan(0);
+    expect(checked).toBeGreaterThan(0);
   });
 });
