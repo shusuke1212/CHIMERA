@@ -2,6 +2,7 @@ import { dist, wrapAngle } from '../core/math';
 import type { Rng } from '../core/rng';
 import type { Species, Vec2 } from '../core/types';
 import { Body } from '../body/body';
+import type { BodySense } from '../body/reflex';
 import { Brain, type MindMode } from '../mind/brain';
 import { DriveBrain } from '../mind/driveBrain';
 import { GoalBrain } from '../mind/goalBrain';
@@ -9,8 +10,8 @@ import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
 import { OPTION_IDS, type OptionId } from '../mind/options';
-import { depthRays, groundView, inView, perceive, surfaceScan, type OtherAgentView, type Percept } from '../mind/perception';
-import type { SpeciesProfile } from '../species/profiles';
+import { depthRays, groundView, inView, perceive, surfaceScan, type OtherAgentView, type Percept, type SurfaceScan } from '../mind/perception';
+import type { SenseParams, SpeciesProfile } from '../species/profiles';
 import { GazeObserver } from '../sim/gaze';
 import { GoalObserver } from '../sim/goals';
 import { SpaceObserver } from '../sim/space';
@@ -176,6 +177,8 @@ export class Agent {
     const cur = this.brain.current?.id;
     if (cur) this.timeByOption[cur] += dt;
     this.body.command(cmd);
+    // (AF-1) move の命令のときだけ、速さの制限反射のための感覚 (視覚の奥行き) を渡す。既存の命令では何もしない
+    this.body.sense = cmd.kind === 'move' ? bodySense(self, senses, world, percept.surfaces) : null;
     this.body.step(dt, world);
     this.observer.afterMove(dt, this.body.lastStepDistance, this.body.stuck);
     this.gaze.afterMove(dt, this.body);
@@ -240,4 +243,12 @@ export class Agent {
     }
     this.episodeCount = mem.episodeTotal;
   }
+}
+
+/**
+ * (AF-1) 身体の速さの制限反射に渡す感覚。知覚と同じ源 (視野の中の奥行きの光線、`surfaceScan`) で、乱数を使わない。
+ * 知覚に既にあれば (C2a 以降) それを使う。身体は、これと自分の接触の感覚だけで減速を決める。
+ */
+export function bodySense(self: { pos: Vec2; heading: number; gaze?: number }, senses: SenseParams, world: World, scan?: SurfaceScan): BodySense {
+  return { heading: self.heading, rays: (scan ?? surfaceScan(self, senses, world)).rays };
 }

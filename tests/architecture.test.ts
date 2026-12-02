@@ -32,6 +32,11 @@ describe('architecture', () => {
     }
   });
 
+  it('(AF-1) the body reflex never reads the World: it decides from the senses it is given', () => {
+    expect(imports('body/reflex.ts')).toEqual([]);
+    expect(code('body/reflex.ts')).not.toMatch(/\bworld\b/i);
+  });
+
   it('motor control does not depend on the mind', () => {
     for (const f of files('body')) expect(imports(f).filter((i) => i.includes('mind')), f).toEqual([]);
   });
