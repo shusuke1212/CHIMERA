@@ -10,7 +10,7 @@ import type { QLearner } from './learner';
 import type { OptionId } from './options';
 import type { Percept } from './perception';
 import { SpaceBelief, TALL, type SpaceChannel } from './spaceBelief';
-import { assessCell, type CellAssessment } from './traversal';
+import { TRAVERSAL, assessCell, type CellAssessment } from './traversal';
 
 /**
  * (afr) AF 系の再設計の研究用モデル (docs/DESIGN_AFR.md)。研究仮説の実装で、評価理論の妥当性は検証の対象。
@@ -95,7 +95,17 @@ export const AFR = {
   bodySense: 'held' as 'held' | 'v1',
   /** 進めないと感じた所の知覚を保つ範囲: 体の外側でこの距離 (m) より離れたら、今の状況の知覚ではなくなる (traversal の nearMargin と同じ) */
   heldRange: 0.4,
+  /**
+   * (dev.18) 移動の予測で、確かに進める距離をどう求めるか (§16)。
+   * 'body' = 体の中心線の上の区画に加えて、体の幅 (半径) に入る障害物までの距離で制限する (既定)。障害物の位置は、今見えている面は
+   *   視覚の点 (身体の反射と同じ光線) をそのまま使い、今見えていない区画は記憶 (空間の信念) の区画の中で知覚した点の範囲を使う。
+   * 'v1' = dev.17 の方式 (体の中心線の上の区画だけを調べる)。修正前の再現・比較用
+   */
+  reachModel: 'body' as 'body' | 'v1',
 };
+
+/** (dev.18) 体の幅の予測で今の知覚の面の点を使う範囲 (m)。移動の予測の最大の距離 (AF.probeMax) に体の半径の分の余裕 */
+const AFR_PROBE_RANGE = 9;
 
 export type AfrTerm = 'cost' | 'rest' | 'info' | 'eat' | 'inst';
 
@@ -213,6 +223,8 @@ export interface AfrSummary {
   reachRate: number;
   /** (dev.17) 身体の感覚の方式と、進めないと感じた回数 (うち視覚で面の位置が分かった回数) */
   bodySense: string;
+  /** (dev.18) 移動の予測の方式 ('body' / 'v1') */
+  reachModel: string;
   held: number;
   heldSeen: number;
 }
@@ -417,6 +429,7 @@ export class AfrBrain extends AfBrain {
       reached: this.reachedCount,
       reachRate: this.reachRate(),
       bodySense: AFR.bodySense,
+      reachModel: AFR.reachModel,
       held: this.heldCount,
       heldSeen: this.heldSeenCount,
     };
@@ -732,6 +745,128 @@ export class AfrBrain extends AfBrain {
       const lat = (h.pos.x - from.x) * uz - (h.pos.z - from.z) * ux;
       if (along <= 0 || Math.abs(lat) >= r) continue;
       free = Math.min(free, Math.max(0, along - Math.sqrt(r * r - lat * lat)));
+    }
+    return free;
+  }
+
+  /**
+   * (dev.18) 進む向きの確かに進める距離。体の中心線の上の区画 (従来の調べ方) に加えて、体の幅に入る障害物で制限する (§16)。
+   * 使うのは個体の知覚と記憶だけ: 今見えている面の点 (視覚) と、空間の信念で通れない証拠のある区画。真の世界は使わない。
+   */
+  protected override probe(
+    angle: number,
+    from: Vec2,
+    time: number,
+    mode: 'walk' | 'run',
+    cache?: Map<number, CellAssessment>,
+  ): { knownFree: number; blockedAt: number; near: number[] } {
+    const pr = super.probe(angle, from, time, mode, cache);
+    if (AFR.reachModel !== 'body') return pr;
+    const w = this.bodyFree(angle, from, time, pr.knownFree);
+    if (w >= pr.knownFree) return pr;
+    return { ...pr, knownFree: w, blockedAt: Math.min(pr.blockedAt, w) };
+  }
+
+  /** (dev.18) 今の知覚の面の点と、今見えている区画 (光線が通った・当たった区画)。同じ時刻・位置の調べ方で共有する */
+  private bodyView: { time: number; pos: Vec2; points: Vec2[]; covered: Set<number>; obstacle: Map<number, boolean> } | null = null;
+
+  private bodyViewAt(time: number, from: Vec2): { points: Vec2[]; covered: Set<number>; obstacle: Map<number, boolean> } {
+    const bv = this.bodyView;
+    if (bv && bv.time === time && bv.pos.x === from.x && bv.pos.z === from.z) return bv;
+    const sb = this.space;
+    const points: Vec2[] = [];
+    const covered = new Set<number>();
+    const p = this.lastPercept;
+    // 今の知覚は、今いる所から見たものなので、同じ位置からの予測にだけ使う
+    if (p?.surfaces && Math.hypot(p.pos.x - from.x, p.pos.z - from.z) < 1e-9) {
+      const step = this.profile.body.stepHeight;
+      const lim = AFR_PROBE_RANGE;
+      for (const ray of p.surfaces.rays) {
+        const a = p.heading + ray.bearing;
+        const ux = Math.cos(a);
+        const uz = Math.sin(a);
+        const end = Math.min(ray.distance, lim);
+        for (let d = sb.cellSize * 0.5; d < end; d += sb.cellSize * 0.5) {
+          const i = sb.cellOf({ x: from.x + ux * d, z: from.z + uz * d });
+          if (i >= 0) covered.add(i);
+        }
+        if (ray.height === null || ray.height <= step || ray.distance > lim) continue;
+        const q = { x: from.x + ux * ray.distance, z: from.z + uz * ray.distance };
+        points.push(q);
+        // 当たった所の区画は、面の位置が今の知覚で分かっている
+        for (const e of [-0.05, 0.05]) {
+          const i = sb.cellOf({ x: q.x + ux * e, z: q.z + uz * e });
+          if (i >= 0) covered.add(i);
+        }
+      }
+    }
+    const out = { time, pos: { ...from }, points, covered, obstacle: new Map<number, boolean>() };
+    this.bodyView = out;
+    return out;
+  }
+
+  /** (dev.18) 区画に、体が通れない証拠があるか (assessCell の通過不能の根拠と同じ重み) */
+  private obstacleCell(j: number, time: number, memo: Map<number, boolean>): boolean {
+    let o = memo.get(j);
+    if (o !== undefined) return o;
+    const sb = this.space;
+    const surf = sb.evidence('surface', j, time) * (sb.surfaceHeight[j] > this.profile.body.stepHeight ? 1 : 0.3);
+    o =
+      Math.max(surf * TRAVERSAL.surfaceWeight, sb.evidence('contact', j, time) * TRAVERSAL.contactWeight, sb.evidence('stall', j, time) * TRAVERSAL.stallWeight) >=
+      TRAVERSAL.blocked;
+    memo.set(j, o);
+    return o;
+  }
+
+  /**
+   * (dev.18) この位置からこの向きへ、体の縁が障害物に触れずに進める距離 (upTo まで調べる。無ければ Infinity)。
+   * - 今見えている面: 視覚の点の位置 (身体の反射と同じ幾何: 進む体の幅に入る点までの距離 − 体の半径の分)
+   * - 今見えていない区画の記憶: 区画の中で知覚した障害物の点の範囲 (面の光線が当たった点・触れた体の縁の点。`SpaceBelief.obstacleRange`)。
+   *   区画全体を障害物とみなすと、体より広い隙間でも区画の大きさ (0.5m) のために塞がって見えるので、そうしない (§16.2)。
+   *   位置の分からない証拠 (進めなかった) だけの区画は、区画の中心にあると推定する
+   */
+  bodyFree(angle: number, from: Vec2, time: number, upTo: number): number {
+    const r = this.profile.body.radius;
+    const sb = this.space;
+    const ux = Math.cos(angle);
+    const uz = Math.sin(angle);
+    let free = Infinity;
+    const consider = (qx: number, qz: number) => {
+      const along = (qx - from.x) * ux + (qz - from.z) * uz;
+      const lat = (qx - from.x) * uz - (qz - from.z) * ux;
+      if (along <= 0 || Math.abs(lat) >= r) return;
+      free = Math.min(free, Math.max(0, along - Math.sqrt(r * r - lat * lat)));
+    };
+    const bv = this.bodyViewAt(time, from);
+    for (const q of bv.points) consider(q.x, q.z);
+    const seen = new Set<number>();
+    const half = sb.cellSize * 0.5;
+    for (let d = 0; d <= Math.min(upTo, free) + r + 1e-9; d += half) {
+      for (const j of sb.cellsWithin({ x: from.x + ux * d, z: from.z + uz * d }, r + half)) {
+        if (seen.has(j)) continue;
+        seen.add(j);
+        if (bv.covered.has(j) || !this.obstacleCell(j, time, bv.obstacle)) continue;
+        const box = sb.obstacleRange(j);
+        if (!box) {
+          // 位置の分からない証拠 (進めなかった) だけの区画は、区画の中心にあると推定する
+          const c = sb.cellCenter(j);
+          consider(c.x, c.z);
+          continue;
+        }
+        // 知覚した点の範囲 (長方形) の周を 0.1m ごとに調べる (範囲の中に体の幅に入る点があれば、周にもある)
+        const nx = Math.max(1, Math.ceil((box.maxX - box.minX) / 0.1));
+        const nz = Math.max(1, Math.ceil((box.maxZ - box.minZ) / 0.1));
+        for (let k = 0; k <= nx; k++) {
+          const x = box.minX + ((box.maxX - box.minX) * k) / nx;
+          consider(x, box.minZ);
+          consider(x, box.maxZ);
+        }
+        for (let k = 1; k < nz; k++) {
+          const z = box.minZ + ((box.maxZ - box.minZ) * k) / nz;
+          consider(box.minX, z);
+          consider(box.maxX, z);
+        }
+      }
     }
     return free;
   }

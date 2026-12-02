@@ -14,7 +14,8 @@
  *   npx tsx scripts/afr-review.ts stall <施設> [試行数=2]       移動の命令中に動けていない時間 (運動の失敗が信念に返らない問題、§14.8)
  *   (dev.17、§15)
  *   npx tsx scripts/afr-review.ts body <施設> [試行数=5]        身体の感覚 (進めないと感じたこと) の比較: v1 = dev.16 / held = dev.17
- * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)
+ *   npx tsx scripts/afr-review.ts reach <施設> [試行数=5]       移動の予測 (体の幅) の比較: v1 = dev.17 / body = dev.18 (接触・壁沿い・隙間の通過は観察者の値)
+ * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)。AFR_REACH=v1|body で移動の予測の方式 (既定 body = dev.18)
  * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
  */
 import { DEFAULT_CONFIG, createSimulation, runExperiment, type ExperimentConfig } from '../src/experiment/runner';
@@ -34,6 +35,7 @@ function setStage(st: Stage): void {
 }
 setStage((process.env.AFR_STAGE as Stage | undefined) ?? 'C');
 AFR.bodySense = (process.env.AFR_BODY as 'v1' | 'held' | undefined) ?? 'held';
+AFR.reachModel = (process.env.AFR_REACH as 'v1' | 'body' | undefined) ?? 'body';
 const N = Number(nArg ?? (mode === 'sensitivity' ? 3 : 5));
 const phys = (id: string) => ({ ...PHYSIOLOGY_CONDITIONS.find((x) => x.id === id)! });
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
@@ -570,4 +572,100 @@ if (mode === 'body') {
         );
       }
   AFR.bodySense = 'held';
+}
+
+if (mode === 'reach') {
+  // (dev.18、§16) 移動の予測の比較。同じ施設・シード・初期条件で、dev.17 (v1 = 体の中心線の上だけを調べる) と dev.18 (body = 体の幅を考慮) を比べる。
+  // 接触・反射・壁沿い・隙間の通過は観察者が真の世界で測る値で、個体には渡さない
+  const gaps = scenarioId === 'gap-room' ? ([[-10, 2.0], [-5, 1.2], [0, 0.8], [5, 0.65], [10, 0.5]] as const) : null;
+  console.log(`### ${scenarioId} 移動の予測の比較 (${N} 試行、シード 1〜。v1 = dev.17、body = dev.18)`);
+  console.log(
+    '| 条件 | 運動として終わった移動 (他の行動に移ったものを除く): 予測の距離 → 実際 (m、平均) | その中で予測の半分に届かなかった割合 | 移動の終わり: 成り立たない・確かな範囲の端 (割合) | 反射が速さを抑えたステップの割合 | 接触の始まり (回/試行): 正面・斜め・横後ろ | 進めないと感じた回数 | 速さ 0 が 2 秒以上続いた時間 (秒/試行) | 壁沿いに動いた時間の割合 | 新しく見た区画 | 食べた数 | 消費エネルギー | 生存時間 | 休む: 回・時間の割合 | 止まって見る: 回・時間の割合 |' +
+      (gaps ? ' 隙間の通過 (幅 2.0/1.2/0.8/0.65/0.5m、回/試行) |' : ''),
+  );
+  console.log(`| ${Array(15 + (gaps ? 1 : 0)).fill('---').join(' | ')} |`);
+  for (const species of ['monkey', 'cat'] as const)
+    for (const rm of ['v1', 'body'] as const) {
+      AFR.reachModel = rm;
+      const acc = { pL: 0, rL: 0, nMove: 0, nDone: 0, short: 0, inf: 0, edge: 0, lim: 0, cmd: 0, front: 0, obl: 0, side: 0, held: 0, zero: 0, wall: 0, movingT: 0, cells: 0, ate: 0, spent: 0, surv: 0, rest: 0, stand: 0, restT: 0, standT: 0, gap: gaps ? gaps.map(() => 0) : [] };
+      for (let k = 1; k <= N; k++) {
+        const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' } as ExperimentConfig, k);
+        const ag = sim.agents[0] as unknown as { brain: AfrBrain; body: { reflexLimited: boolean }; survey: { summary(): { newCells: number } }; energyUse: { spent: number }; stats: { foodEaten: number } };
+        const w = sim.world as unknown as { firstSurface(o: { x: number; z: number }, a: number, d: number): { distance: number } };
+        const b = ag.brain;
+        const r = b.profile.body.radius;
+        const counted = new WeakSet<object>();
+        let touching = false;
+        let run = 0;
+        let prev: { x: number; z: number } | null = null;
+        let lastAf: unknown = null;
+        while (!sim.done) {
+          sim.step();
+          const p = b.lastPercept!;
+          const a = b.afAction;
+          const moving = a && (a.kind === 'move' || a.kind === 'back');
+          if (moving) {
+            acc.cmd++;
+            if (ag.body.reflexLimited) acc.lim++;
+            if (Math.abs(p.speed ?? 0) < 0.05) {
+              run += p.dt;
+              if (run > 2) acc.zero += p.dt;
+            } else run = 0;
+          } else run = 0;
+          if (Math.abs(p.speed ?? 0) > 0.3) {
+            acc.movingT += p.dt;
+            const side = Math.min(w.firstSurface(p.pos, p.heading + Math.PI / 2, r + 0.6).distance, w.firstSurface(p.pos, p.heading - Math.PI / 2, r + 0.6).distance);
+            if (side < r + 0.6 - 1e-6) acc.wall += p.dt;
+          }
+          const c = !!p.touch?.contact;
+          if (c && !touching && p.touch!.bearing !== null) {
+            const br = Math.abs(p.touch!.bearing);
+            if (br < Math.PI / 6) acc.front++;
+            else if (br < Math.PI / 2) acc.obl++;
+            else acc.side++;
+          }
+          touching = c;
+          if (a?.kind === 'rest') acc.restT += p.dt;
+          if (a?.kind === 'stand') acc.standT += p.dt;
+          const d = b.lastAf;
+          if (d && d !== lastAf) {
+            lastAf = d;
+            if (d.chosen.kind === 'rest') acc.rest++;
+            if (d.chosen.kind === 'stand') acc.stand++;
+          }
+          for (const rec of b.records.slice(-3)) {
+            if (!rec.real || !rec.end || counted.has(rec) || rec.kind !== 'move') continue;
+            counted.add(rec);
+            acc.nMove++;
+            if (rec.end === 'infeasible') acc.inf++;
+            if (rec.end === 'edge') acc.edge++;
+            // 予測と結果は、他の行動に移った (better・event・ate) のではなく、運動として終わった移動だけで比べる
+            if (rec.end === 'better' || rec.end === 'event' || rec.end === 'ate') continue;
+            acc.nDone++;
+            acc.pL += rec.pred.L;
+            acc.rL += rec.real.L;
+            if (rec.real.L < 0.5 * rec.pred.L) acc.short++;
+          }
+          if (gaps && prev && (prev.z - 2) * (p.pos.z - 2) < 0) {
+            const x = prev.x + ((p.pos.x - prev.x) * (2 - prev.z)) / (p.pos.z - prev.z);
+            const g = gaps.findIndex(([cx, gw]) => Math.abs(x - cx) <= gw / 2 + 0.05);
+            if (g >= 0) acc.gap[g]++;
+          }
+          prev = { ...p.pos };
+        }
+        const m = sim.finalize().agents[0];
+        acc.cells += ag.survey.summary().newCells;
+        acc.ate += ag.stats.foodEaten;
+        acc.spent += ag.energyUse.spent;
+        acc.surv += m.survivalTime;
+        acc.held += b.afrSummary().held;
+      }
+      const per = (x: number, d = 1) => f(x / N, d);
+      const pc = (x: number, n: number) => `${f((100 * x) / Math.max(1, n), 0)}%`;
+      console.log(
+        `| ${species} ${rm} | ${f(acc.pL / acc.nDone, 2)} → ${f(acc.rL / acc.nDone, 2)} (${per(acc.nDone)} 回/試行) | ${pc(acc.short, acc.nDone)} | ${pc(acc.inf, acc.nMove)}・${pc(acc.edge, acc.nMove)} | ${f((100 * acc.lim) / acc.cmd, 1)}% | ${per(acc.front)}・${per(acc.obl)}・${per(acc.side)} | ${per(acc.held)} | ${per(acc.zero)} | ${pc(acc.wall, acc.movingT)} | ${per(acc.cells, 0)} | ${per(acc.ate)} | ${per(acc.spent)} | ${per(acc.surv, 0)} | ${per(acc.rest)}・${pc(acc.restT, acc.surv)} | ${per(acc.stand)}・${pc(acc.standT, acc.surv)} |` +
+          (gaps ? ` ${acc.gap.map((x) => per(x)).join('/')} |` : ''),
+      );
+    }
+  AFR.reachModel = 'body';
 }

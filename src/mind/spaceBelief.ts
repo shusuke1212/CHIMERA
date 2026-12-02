@@ -48,6 +48,11 @@ export class SpaceBelief {
   private readonly at: Record<SpaceChannel, Float64Array>;
   /** 面の高さの推定 (最後に見た高さ)。面の証拠が無ければ 0 */
   readonly surfaceHeight: Float32Array;
+  /**
+   * (dev.18) 区画ごとの、障害物の点の範囲 [最小 x, 最大 x, 最小 z, 最大 z]。面の証拠は光線が当たった点、接触の証拠は触れた体の縁の点
+   * (どちらも知覚した位置) から広げる。点が無ければ NaN。証拠の強さ (区画の判定) には使わず、afr の移動の予測で、区画のどこに障害物があるかに使う
+   */
+  readonly obstacleBox: Float32Array;
   /** 区画ごとに証拠が加わった回数 (表示・観察用) */
   readonly hits: Record<SpaceChannel, Uint16Array>;
   /** 一度でも証拠が付いた区画の数 (観察用) */
@@ -77,6 +82,30 @@ export class SpaceBelief {
     this.at = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Float64Array(n).fill(-Infinity)])) as Record<SpaceChannel, Float64Array>;
     this.hits = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Uint16Array(n)])) as Record<SpaceChannel, Uint16Array>;
     this.surfaceHeight = new Float32Array(n);
+    this.obstacleBox = new Float32Array(4 * n).fill(NaN);
+  }
+
+  /** (dev.18) 区画 i の障害物の点の範囲を、知覚した点 q まで広げる */
+  private extendBox(i: number, q: Vec2): void {
+    const b = this.obstacleBox;
+    const k = 4 * i;
+    if (Number.isNaN(b[k])) {
+      b[k] = b[k + 1] = q.x;
+      b[k + 2] = b[k + 3] = q.z;
+      return;
+    }
+    b[k] = Math.min(b[k], q.x);
+    b[k + 1] = Math.max(b[k + 1], q.x);
+    b[k + 2] = Math.min(b[k + 2], q.z);
+    b[k + 3] = Math.max(b[k + 3], q.z);
+  }
+
+  /** (dev.18) 区画 i の障害物の点の範囲 (無ければ null) */
+  obstacleRange(i: number): { minX: number; maxX: number; minZ: number; maxZ: number } | null {
+    const b = this.obstacleBox;
+    const k = 4 * i;
+    if (Number.isNaN(b[k])) return null;
+    return { minX: b[k], maxX: b[k + 1], minZ: b[k + 2], maxZ: b[k + 3] };
   }
 
   get size(): number {
@@ -126,6 +155,8 @@ export class SpaceBelief {
   /** (afr) 知覚と記憶が食い違ったときに、その証拠を弱める */
   revise(ch: SpaceChannel, i: number, time: number, factor: number): void {
     this.weaken(ch, i, time, factor);
+    // 面が無くなったと分かった区画では、面の点の範囲も今の知覚から作り直す
+    if (ch === 'surface') this.obstacleBox.fill(NaN, 4 * i, 4 * i + 4);
   }
 
   private add(ch: SpaceChannel, i: number, time: number, gain = GAIN[ch]): void {
@@ -168,6 +199,7 @@ export class SpaceBelief {
           if (i >= 0) {
             this.add('surface', i, t);
             this.surfaceHeight[i] = Math.min(TALL, r.height);
+            this.extendBox(i, { x: p.pos.x + cos * r.distance, z: p.pos.z + sin * r.distance });
           }
         }
       }
@@ -195,7 +227,10 @@ export class SpaceBelief {
     // 接触した: 触れた方向に体の半径だけ離れた位置
     if (p.touch?.contact && p.touch.bearing !== null) {
       const a = p.heading + p.touch.bearing;
-      this.add('contact', this.cellOf({ x: p.pos.x + Math.cos(a) * (this.radius + 0.1), z: p.pos.z + Math.sin(a) * (this.radius + 0.1) }), t);
+      const i = this.cellOf({ x: p.pos.x + Math.cos(a) * (this.radius + 0.1), z: p.pos.z + Math.sin(a) * (this.radius + 0.1) });
+      this.add('contact', i, t);
+      // 触れたのは体の縁 (触れた方向に体の半径)
+      if (i >= 0) this.extendBox(i, { x: p.pos.x + Math.cos(a) * this.radius, z: p.pos.z + Math.sin(a) * this.radius });
     }
     // 進めなかった: 前のステップの速さに比べて、実際の移動がとても小さい
     if (this.prevPos && this.prevSpeed > 0.3 && moved < 0.35 * this.prevSpeed * p.dt) {
