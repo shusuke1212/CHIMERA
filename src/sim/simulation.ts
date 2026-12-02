@@ -9,7 +9,8 @@ import type { LongTermSnapshot } from '../mind/memory';
 import type { Ablation, MindModel } from '../mind/mind';
 import { OPTION_IDS, type OptionId } from '../mind/options';
 import type { ObservationSummary } from './observer';
-import { PROFILES } from '../species/profiles';
+import { DEFAULT_PHYSIOLOGY, PROFILES, type PhysiologyCondition } from '../species/profiles';
+import type { SurveySummary } from './survey';
 import type { Scenario } from '../experiment/scenarios';
 import { World } from '../world/world';
 
@@ -34,6 +35,8 @@ export interface SimOptions {
   minds?: Map<string, MindStore>;
   /** 長期空間記憶も持ち越すか */
   persistLongTerm?: boolean;
+  /** (AF) 研究用の生理条件。省略時は P0 (現行) */
+  physiology?: PhysiologyCondition;
 }
 
 export type SimEvent = AgentEvent & { t: number };
@@ -62,6 +65,12 @@ export interface AgentTrialMetrics {
   meanDrives?: DriveLevels;
   /** v0.2.0-dev.3 で追加: 行動の観察 (終了理由・移動状態・選択の根拠) */
   observation?: ObservationSummary;
+  /** v0.2.0-dev.13 で追加: 生理条件 (P0 = 現行) */
+  physiology?: PhysiologyCondition;
+  /** v0.2.0-dev.13 で追加: エネルギー消費の内訳。load* は倍率を掛ける前の活動負担、spent は実際の消費 */
+  energyUse?: { loadAwake: number; loadRest: number; loadMove: number; spent: number };
+  /** v0.2.0-dev.13 で追加: 周囲の認識・情報の獲得と、停止・休息の状況 (観察者と個体の信念を区別) */
+  survey?: SurveySummary;
 }
 
 export interface TrialMetrics {
@@ -119,6 +128,7 @@ export class Simulation {
       opts.ablation,
     );
     agent.smell = opts.smell ?? false;
+    agent.energyCostScale = (opts.physiology ?? DEFAULT_PHYSIOLOGY).energyCostScale;
     if (opts.persistLongTerm && store.longTerm) agent.brain.memory.importLongTerm(store.longTerm);
     // v0.1 の初回範囲は実験体1体。複数個体は将来の拡張 (Agent 配列のまま保持する)
     this.agents = [agent];
@@ -192,6 +202,9 @@ export class Simulation {
         timeShare: share(a.timeByOption),
         observation: { ...a.observer.summary(), relations: a.relations.summary(), ...(a.gaze.active ? { gaze: a.gaze.summary() } : {}), ...(a.goals.active ? { goals: a.goals.summary() } : {}), ...(a.space.active ? { space: a.space.summary(this.world, this.time)! } : {}), ...(a.episodes.active ? { episodes: a.episodes.summary()! } : {}) },
         ...(a.brain instanceof DriveBrain && a.brain.meanDrives() ? { meanDrives: a.brain.meanDrives()! } : {}),
+        physiology: { ...(this.opts.physiology ?? DEFAULT_PHYSIOLOGY) },
+        energyUse: { ...a.energyUse },
+        survey: a.survey.summary(),
       })),
     };
   }

@@ -11,6 +11,8 @@ import { APPROACH_OUTCOMES } from '../sim/relations';
 import { Simulation, type AgentTrialMetrics, type MindStore, type TrialMetrics } from '../sim/simulation';
 import { APP_VERSION, BUILD_INFO, type BuildInfo, type Channel } from './buildInfo';
 import { getScenario, type Scenario } from './scenarios';
+import { DEFAULT_PHYSIOLOGY, type PhysiologyCondition } from '../species/profiles';
+import type { OnsetSummary } from '../sim/survey';
 
 /** 保存ファイルの形式バージョン (アプリのバージョンと同じ値を書く。読込時は参照しない) */
 export const CHIMERA_VERSION = APP_VERSION;
@@ -33,6 +35,8 @@ export interface ExperimentConfig {
   seed: number;
   persistLongTerm: boolean;
   scenario?: Scenario;
+  /** v0.2.0-dev.13 で追加: 研究用の生理条件 (省略時・古いファイルは P0 = 現行) */
+  physiology?: PhysiologyCondition;
 }
 
 export const DEFAULT_CONFIG: ExperimentConfig = {
@@ -80,6 +84,9 @@ export interface ExperimentMeta {
     learning: boolean;
     mode: string;
     smell: boolean;
+    /** v0.2.0-dev.13 で追加: 生理条件 (P0 = 現行) とエネルギー消費の倍率 */
+    physiology?: string;
+    energyCostScale?: number;
   };
 }
 
@@ -110,6 +117,8 @@ export function buildMeta(cfg: ExperimentConfig, times: MetaTimes = {}): Experim
       learning: cfg.mode !== 'rule-only' && (cfg.mindModel ?? 'v0.1') === 'v0.1',
       mode: cfg.mode,
       smell: cfg.smell,
+      physiology: (cfg.physiology ?? DEFAULT_PHYSIOLOGY).id,
+      energyCostScale: (cfg.physiology ?? DEFAULT_PHYSIOLOGY).energyCostScale,
     },
   };
 }
@@ -165,6 +174,7 @@ export function createSimulation(cfg: ExperimentConfig, trial: number, minds?: M
     smell: cfg.smell,
     minds,
     persistLongTerm: cfg.persistLongTerm,
+    physiology: cfg.physiology,
   });
 }
 
@@ -227,6 +237,10 @@ export function parseSaved(json: unknown): { config: ExperimentConfig; result?: 
   if (config.species !== 'monkey' && config.species !== 'cat') throw new Error(`不明な種: ${config.species}`);
   if (!MIND_MODELS.includes(config.mindModel ?? 'v0.1')) throw new Error(`不明な知能モデル: ${config.mindModel}`);
   driveOptions(config.mindModel ?? 'v0.1', config.ablation); // 研究用モデル以外に比較条件があれば例外
+  if (config.physiology !== undefined) {
+    const s = config.physiology?.energyCostScale;
+    if (typeof config.physiology?.id !== 'string' || typeof s !== 'number' || !Number.isFinite(s) || s <= 0) throw new Error('生理条件の形式が正しくありません');
+  }
   return { config, result: o.kind === 'chimera-experiment' ? (o as ExperimentResult) : undefined };
 }
 
@@ -253,6 +267,27 @@ export function restoreMinds(snap: ExperimentResult['minds']): Map<string, MindS
   return new Map(
     Object.entries(snap).map(([id, m]) => [id, { learner: QLearner.fromJSON(m.learner), longTerm: m.longTerm }]),
   );
+}
+
+const ONSET_COLUMNS = ['onsets', 'local_unseen', 'since_new', 'belief_unc', 'fatigue', 'low_unknown'];
+
+function surveyCells(a: AgentTrialMetrics): string[] {
+  const n = (x: number | null | undefined, d = 4) => (x === null || x === undefined ? '' : x.toFixed(d));
+  // 生理条件の無い古い記録では空欄 (当時は P0 と同じ条件だが、記録には無かった)
+  const ph = a.physiology;
+  const e = a.energyUse;
+  const s = a.survey;
+  const total = e ? e.loadAwake + e.loadRest + e.loadMove : null;
+  const onset = (o: OnsetSummary | undefined) =>
+    o ? [String(o.count), n(o.meanLocalUnseen), n(o.meanSinceNew, 2), n(o.meanBeliefUncertainty), n(o.meanFatigue), String(o.lowUnknown)] : Array(ONSET_COLUMNS.length).fill('');
+  return [
+    ph?.id ?? '', ph ? String(ph.energyCostScale) : '', n(e?.spent, 3), n(e?.loadAwake, 3), n(e?.loadRest, 3), n(e?.loadMove, 3), n(total, 3),
+    n(s?.seenShare), s ? String(s.newCells) : '', s ? String(s.revisits) : '', n(s?.timeTo50, 2), n(s?.timeTo80, 2),
+    s && total ? n(s.newCells / total, 3) : '',
+    ...(s ? s.local.map((b) => n(b.time, 2)) : ['', '', '']), ...(s ? s.local.map((b) => n(b.meanSpeed, 3)) : ['', '', '']),
+    ...onset(s?.rest), ...onset(s?.halt),
+    s?.beliefCellsKnown === null || s?.beliefCellsKnown === undefined ? '' : String(s.beliefCellsKnown), n(s?.meanBeliefUncertainty),
+  ];
 }
 
 function observationCells(o: AgentTrialMetrics['observation']): string[] {
@@ -364,6 +399,14 @@ export function toCSV(result: ExperimentResult): string {
     'ep_count', 'ep_motion', 'ep_execution', 'ep_alignment', 'ep_reflex_share', 'ep_motion_ok_goal_no', 'ep_goal_ok_motion_no', 'ep_info_share',
     'ep_goal_by_move', 'ep_goal_by_info', 'ep_goal_by_target', 'ep_confirm', 'ep_new_info', 'ep_error_low', 'ep_error_mid', 'ep_error_high',
     'ep_recognized_failures', 'phys_blocks',
+    // v0.2.0-dev.13 で末尾に追加 (AF 研究用の生理条件と、周囲の認識・停止・休息の観察)。
+    // load_*: 倍率を掛ける前の活動負担、energy_spent: 実際の消費。survey_* と local_*・*_local_unseen・*_since_new は観察者 (真の世界) の値、
+    // *_belief_unc・belief_*: 個体の空間の知識の値 (B1 以降のみ)
+    'physiology', 'energy_cost_scale', 'energy_spent', 'load_awake', 'load_rest', 'load_move', 'load_total',
+    'survey_seen_share', 'survey_new_cells', 'survey_revisits', 'survey_t50', 'survey_t80', 'new_cells_per_load',
+    'local_low_s', 'local_mid_s', 'local_high_s', 'local_low_speed', 'local_mid_speed', 'local_high_speed',
+    ...ONSET_COLUMNS.map((c) => `rest_${c}`), ...ONSET_COLUMNS.map((c) => `halt_${c}`),
+    'belief_cells_known', 'belief_mean_unc',
   ];
   const app = result.meta?.app;
   const rows = result.trials.flatMap((t) =>
@@ -383,6 +426,7 @@ export function toCSV(result: ExperimentResult): string {
         a.observation?.bodyStuckEvents === undefined ? '' : String(a.observation.bodyStuckEvents),
         ...spaceCells(a.observation?.space),
         ...episodeCells(a.observation?.episodes),
+        ...surveyCells(a),
       ].join(','),
     ),
   );

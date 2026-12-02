@@ -130,3 +130,28 @@ export const PROFILES: Record<Species, SpeciesProfile> = {
     drives: { ...BASE_DRIVES, fatiguePerMeter: 0.0045, fatigueRecovery: 0.022, curiosityRise: 0.01 },
   },
 };
+
+/**
+ * (AF) 研究用の生理条件 (docs/DESIGN_AFFORDANCE.md §9.4)。実験条件として選ぶ。
+ * エネルギーの消費量 (代謝・休息中の代謝・移動) に、全種・全活動状態で共通の倍率を掛けるだけで、
+ * 種ごとの生理の差と、活動・停止・休息の消費の比は保つ。開始エネルギー・空腹や疲労の式の定数は変えない。
+ * 倍率は研究用の仮置きで、生物らしい代謝の正解として決めた値ではない。
+ */
+export interface PhysiologyCondition {
+  id: string;
+  /** エネルギー消費の倍率 (1 = 現行) */
+  energyCostScale: number;
+}
+
+export const PHYSIOLOGY_CONDITIONS: readonly PhysiologyCondition[] = [
+  { id: 'P0', energyCostScale: 1 },
+  { id: 'P1', energyCostScale: 0.25 },
+];
+
+export const PHYSIOLOGY_LABELS: Record<string, string> = {
+  P0: 'P0 現行',
+  P1: 'P1 消費 0.25 倍 (研究用)',
+};
+
+/** 既定 (省略時) は P0 = 現行 */
+export const DEFAULT_PHYSIOLOGY: PhysiologyCondition = PHYSIOLOGY_CONDITIONS[0];

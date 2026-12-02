@@ -24,6 +24,7 @@ import {
   type ExperimentConfig,
 } from '../src/experiment/runner';
 import { SCENARIOS } from '../src/experiment/scenarios';
+import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
 
 const argv = process.argv.slice(2);
 const arg = (name: string): string | undefined => {
@@ -42,6 +43,12 @@ if (arg('seed')) cfg.seed = Number(arg('seed'));
 if (arg('learning')) cfg.mode = arg('learning') === 'on' ? 'hybrid' : 'rule-only';
 if (arg('mode')) cfg.mode = arg('mode') as MindMode;
 if (arg('smell')) cfg.smell = arg('smell') === 'on';
+// (AF) 研究用の生理条件: --physiology P0|P1 (省略時は条件ファイルの値、無ければ P0 = 現行)
+if (arg('physiology')) {
+  const ph = PHYSIOLOGY_CONDITIONS.find((x) => x.id === arg('physiology'));
+  if (!ph) throw new Error(`--physiology must be one of ${PHYSIOLOGY_CONDITIONS.map((x) => x.id).join(', ')}`);
+  cfg.physiology = ph.id === 'P0' ? undefined : { ...ph };
+}
 if (arg('mind')) {
   const m = arg('mind')!;
   const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1', c1: 'c1', c2a: 'c2a', c2b1: 'c2b1', 'c2b-1': 'c2b1' };

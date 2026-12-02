@@ -65,7 +65,9 @@ describe('build info and experiment metadata', () => {
     // v0.2.0-dev.9 で末尾に追加 (身体の行き詰まり判定の回数・C2a の空間の推定)
     expect(cols.indexOf('space_covered')).toBe(cols.indexOf('ep_count') - 1);
     // v0.2.0-dev.10 で末尾に追加 (C2b-1 運動の単位の観察)
-    expect(cols.at(-1)).toBe('phys_blocks');
+    expect(cols.indexOf('phys_blocks')).toBe(cols.indexOf('physiology') - 1);
+    // v0.2.0-dev.13 で末尾に追加 (AF 研究用の生理条件と、周囲の認識・停止・休息の観察)
+    expect(cols.at(-1)).toBe('belief_mean_unc');
     expect(row.split(',').length).toBe(cols.length);
     expect(row.split(',')[14]).toBe('2026-11-29T00:00:00.000Z');
   });
