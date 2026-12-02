@@ -67,6 +67,11 @@ export interface DriveInput {
   novelPlace: number;
   /** 初めて見た物体の数 */
   newObjects: number;
+  /**
+   * (AF-3) 実際に得た情報による好奇心の充足 (そのまま差し引く量)。AF 系の知能だけが渡す。
+   * 省略時は何もしない (既存の知能の計算は変わらない)
+   */
+  informationSatisfied?: number;
 }
 
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -108,6 +113,7 @@ export class Drives implements DriveLevels {
       p.curiosityNovelPlace * i.novelPlace -
       p.curiosityNewObject * i.newObjects -
       (i.scanning ? p.curiosityScan * i.dt : 0);
+    if (i.informationSatisfied) this.curiosity -= i.informationSatisfied;
     this.curiosity = clamp01(this.curiosity);
   }
 

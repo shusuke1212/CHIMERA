@@ -17,13 +17,16 @@ import type { Percept } from './perception';
  * - c1:     研究用モデル。B1 + 目的の保持と、変更・放棄の判断 (docs/DESIGN_COORDINATION.md §3)。目的の保持を外すと B1 と同一 (指紋で検査)
  * - c2a:    研究用モデル。C1 + 空間の特徴の信念と、身体と空間の関係の評価 (§4.3)。推定・表示・観察だけで、挙動は C1 と同一 (指紋で検査)
  * - c2b1:   研究用モデル。C2a + 運動の単位の期待・結果・3 つの成果の観察 (§4.11)。観察だけで、挙動は C2a と同一 (指紋で検査)
+ * - af3:    研究用モデル (AF 系、docs/DESIGN_AFFORDANCE.md)。知覚から身体的に可能な行動の候補を作り、
+ *           内部状態・情報の価値・活動の負担・継続性で選ぶ。前のモデルとの挙動の同一性は求めない独立したモデル
+ * - random: AF-3 の比較対象のランダムウォーク (知覚・記憶・内部状態を行動の選択に使わない)
  */
-export type MindModel = 'v0.1' | 'drives' | 'r0' | 'r1' | 'b1' | 'c1' | 'c2a' | 'c2b1';
+export type MindModel = 'v0.1' | 'drives' | 'r0' | 'r1' | 'b1' | 'c1' | 'c2a' | 'c2b1' | 'af3' | 'random';
 
-export const MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r0', 'r1', 'b1', 'c1', 'c2a', 'c2b1'];
+export const MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r0', 'r1', 'b1', 'c1', 'c2a', 'c2b1', 'af3', 'random'];
 
 /** 画面で選べるモデル (r0 は v0.2 と同一なので出さない) */
-export const UI_MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r1', 'b1', 'c1', 'c2a', 'c2b1'];
+export const UI_MIND_MODELS: MindModel[] = ['v0.1', 'drives', 'r1', 'b1', 'c1', 'c2a', 'c2b1', 'af3', 'random'];
 
 export const MIND_MODEL_LABELS: Record<MindModel, string> = {
   'v0.1': 'v0.1 エネルギー中心 (基準)',
@@ -34,9 +37,11 @@ export const MIND_MODEL_LABELS: Record<MindModel, string> = {
   c1: 'C1 B1 + 目的の保持',
   c2a: 'C2a C1 + 空間の推定 (挙動は C1 と同じ)',
   c2b1: 'C2b-1 C2a + 運動の予測と結果の観察 (挙動は C1 と同じ)',
+  af3: 'AF-3 身体的に可能な行動の候補と評価 (研究用)',
+  random: 'ランダムウォーク (AF-3 の比較対象)',
 };
 
-export const MIND_MODEL_SHORT: Record<MindModel, string> = { 'v0.1': 'v0.1', drives: 'v0.2', r0: 'R0', r1: 'R1', b1: 'B1', c1: 'C1', c2a: 'C2a', c2b1: 'C2b-1' };
+export const MIND_MODEL_SHORT: Record<MindModel, string> = { 'v0.1': 'v0.1', drives: 'v0.2', r0: 'R0', r1: 'R1', b1: 'B1', c1: 'C1', c2a: 'C2a', c2b1: 'C2b-1', af3: 'AF-3', random: 'ランダム' };
 
 /** 研究用モデルだけで使える比較条件。false にした機能を判断に使わない */
 export interface Ablation {
@@ -71,6 +76,9 @@ export const ABLATION_LABELS: Record<(typeof ABLATION_KEYS)[number], string> = {
 };
 
 export const isResearchModel = (m: MindModel): boolean => m === 'r0' || m === 'r1' || m === 'b1' || m === 'c1' || m === 'c2a' || m === 'c2b1';
+
+/** (AF-3) アフォーダンス主体のモデル。比較条件は持たない */
+export const isAfModel = (m: MindModel): boolean => m === 'af3';
 
 /** 頭部と注意を持つモデル (B1 と、その上に積む C 系) */
 export const hasHead = (m: MindModel): boolean => m === 'b1' || m === 'c1' || m === 'c2a' || m === 'c2b1';

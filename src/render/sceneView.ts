@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Agent } from '../agent/agent';
 import type { Simulation } from '../sim/simulation';
+import { AfBrain } from '../mind/afBrain';
 import { createAgentMesh, type AgentMesh } from './agentMesh';
 import { buildVisionFan } from './visionFan';
 
@@ -67,6 +68,10 @@ export class SceneView {
   private spaceTiles: THREE.InstancedMesh | null = null;
   private spaceBars: THREE.InstancedMesh | null = null;
   private spaceShown: SpaceSnapshot | null = null;
+  /** (AF-3) 行動の候補の向きの扇 (動物の認識) */
+  private afFan: THREE.LineSegments;
+  private afShown: unknown = null;
+  private afPos: unknown = null;
 
   constructor(private readonly container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -128,6 +133,9 @@ export class SceneView {
       new THREE.LineBasicMaterial({ color: COLOR_SEEN, transparent: true, opacity: 0.6 }),
     );
     this.scene.add(this.sightLines);
+    this.afFan = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }));
+    this.afFan.visible = false;
+    this.scene.add(this.afFan);
     this.trail = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 }));
     this.scene.add(this.trail);
     new ResizeObserver(() => this.resize()).observe(container);
@@ -296,6 +304,7 @@ export class SceneView {
 
     const subject = sim.agents[0];
     this.syncPerception(subject, layers);
+    this.syncAffordance(subject, layers);
 
     if (subject && layers.vision && subject.alive) {
       const s = subject.profile.senses;
@@ -346,6 +355,56 @@ export class SceneView {
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * (AF-3) 行動の候補の向きの扇 (動物の認識)。向きごとに、個体の信念で「確かに空いている」と分かっている距離 (最大 8m) を水色の線で、
+   * 線の明るさでその向きの最も良い候補の価値を、選んだ行動の向きを黄色の線で描く。真の地形ではない。
+   */
+  private syncAffordance(a: Agent | undefined, layers: Layers): void {
+    const b = a?.brain;
+    if (!a || !a.alive || !layers.perceived || !(b instanceof AfBrain) || !b.lastPercept || b.lastCandidates.length === 0) {
+      this.afFan.visible = false;
+      return;
+    }
+    this.afFan.visible = true;
+    if (this.afShown === b.lastCandidates && a.body.pos === this.afPos) return;
+    this.afShown = b.lastCandidates;
+    this.afPos = a.body.pos;
+    const p = b.lastPercept.pos;
+    const best = new Map<number, { value: number; knownFree: number }>();
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const c of b.lastCandidates) {
+      lo = Math.min(lo, c.value);
+      hi = Math.max(hi, c.value);
+      if (c.kind !== 'move') continue;
+      const k = Math.round(c.direction * 1000);
+      const e = best.get(k);
+      if (!e || c.value > e.value) best.set(k, { value: c.value, knownFree: c.knownFree });
+    }
+    const pos: number[] = [];
+    const col: number[] = [];
+    const cyan = new THREE.Color(COLOR_SEEN);
+    const yellow = new THREE.Color(COLOR_REMEMBERED);
+    for (const [k, e] of best) {
+      const dir = k / 1000;
+      const len = Math.max(0.3, Math.min(8, e.knownFree));
+      const w = hi > lo ? 0.25 + (0.75 * (e.value - lo)) / (hi - lo) : 1;
+      pos.push(p.x, 0.12, p.z, p.x + Math.cos(dir) * len, 0.12, p.z + Math.sin(dir) * len);
+      col.push(cyan.r * w, cyan.g * w, cyan.b * w, cyan.r * w, cyan.g * w, cyan.b * w);
+    }
+    const act = b.afAction;
+    if (act && (act.kind === 'move' || act.kind === 'back' || act.kind === 'turn')) {
+      const dir = act.kind === 'back' ? act.direction + Math.PI : act.direction;
+      pos.push(p.x, 0.16, p.z, p.x + Math.cos(dir) * 2.5, 0.16, p.z + Math.sin(dir) * 2.5);
+      col.push(yellow.r, yellow.g, yellow.b, yellow.r, yellow.g, yellow.b);
+    }
+    this.afFan.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    this.afFan.geometry = g;
   }
 
   /** 動物の認識を描く。位置はすべて知覚・記憶上の推定値で、真の位置ではない。 */

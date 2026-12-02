@@ -1,4 +1,6 @@
 import type { Vec2 } from '../core/types';
+import { wrapAngle } from '../core/math';
+import { AfBrain } from '../mind/afBrain';
 import { DriveBrain } from '../mind/driveBrain';
 import type { Mind } from '../mind/mind';
 import { groundView } from '../mind/perception';
@@ -29,6 +31,13 @@ const HALT_MIN = 1;
 /** 周囲の未確認割合の区分の境目 (仮置き)。[0, 0.1) 把握済み / [0.1, 0.3) / [0.3, 1] 未確認が多い */
 export const LOCAL_BINS = [0.1, 0.3] as const;
 export const LOCAL_BIN_LABELS = ['周囲の未確認 10% 未満', '10〜30%', '30% 以上'] as const;
+/** (AF-3) 時間経過の区切り (秒) と、記録する区切りの数 (180 秒の試行で 6 つ) */
+export const TIME_BIN = 30;
+export const TIME_BINS = 6;
+/** (AF-3) 左右の揺れ: この角度 (rad) 以上の向きの変化の後に、逆向きの同じ大きさの変化が続いたら 1 回と数える。仮置き */
+export const SWAY_LOBE = (15 * Math.PI) / 180;
+/** (AF-3) 同じ場所への再訪: 体の中心が入った 1m の区画に、この時間 (秒) 以上たってから再び入ったら数える。仮置き */
+export const PLACE_REVISIT_AFTER = 20;
 
 export interface OnsetSummary {
   /** 回数 */
@@ -67,6 +76,14 @@ export interface SurveySummary {
   beliefCellsKnown: number | null;
   /** 個体の空間の知識による、周囲の不確かさの時間平均 (B1 以降のみ) */
   meanBeliefUncertainty: number | null;
+  /** (AF-3 で追加。全モデル) 体の向きの変化の速さの平均 (rad/s) */
+  turnRate?: number;
+  /** (同) 左右の揺れの回数 (SWAY_LOBE 以上の向きの変化が逆向きに続いた回数) */
+  swayReversals?: number;
+  /** (同) 同じ場所への再訪の回数 (PLACE_REVISIT_AFTER 秒以上たってから同じ 1m の区画に入った回数) */
+  placeRevisits?: number;
+  /** (同) TIME_BIN 秒ごとの、新しく視野に入った区画・再び見た区画・移動距離 (m)・休息の時間 (秒) */
+  bins?: { newCells: number; revisits: number; distance: number; rest: number }[];
 }
 
 class Onsets {
@@ -126,6 +143,16 @@ export class SurveyObserver {
   private stillSince: number | null = null;
   private stillRecorded = false;
   private stillCtx: [number, number, number | null, number | null] | null = null;
+  private turnSum = 0;
+  private time = 0;
+  private prevHeading: number | null = null;
+  private lobe = 0;
+  private lastLobeSign = 0;
+  private sway = 0;
+  private placeVisit: Float64Array | null = null;
+  private placeCell = -1;
+  private placeRevisits = 0;
+  private readonly bins = Array.from({ length: TIME_BINS }, () => ({ newCells: 0, revisits: 0, distance: 0, rest: 0 }));
   private readonly rests = new Onsets();
   private readonly halts = new Onsets();
   /** 視認距離内の区画の相対位置 (列・行のずれ) */
@@ -144,6 +171,7 @@ export class SurveyObserver {
     this.rows = Math.ceil(world.cfg.depth / CELL);
     this.free = new Uint8Array(this.cols * this.rows);
     this.lastSeen = new Float64Array(this.cols * this.rows).fill(-Infinity);
+    this.placeVisit = new Float64Array(this.cols * this.rows).fill(-Infinity);
     for (let r = 0; r < this.rows; r++)
       for (let c = 0; c < this.cols; c++) {
         const p = { x: -world.cfg.width / 2 + (c + 0.5) * CELL, z: -world.cfg.depth / 2 + (r + 0.5) * CELL };
@@ -160,6 +188,8 @@ export class SurveyObserver {
     const free = this.free!;
     const lastSeen = this.lastSeen!;
     const t = time + dt;
+    const bin = this.bins[Math.min(TIME_BINS - 1, Math.floor(time / TIME_BIN))];
+    this.body(world, t, dt, self, moved, bin);
     this.sinceSample += dt;
     if (this.sinceSample >= SAMPLE - 1e-9) {
       this.sinceSample = 0;
@@ -171,7 +201,11 @@ export class SurveyObserver {
           this.newCells++;
           this.seenCount++;
           this.lastNewTime = t;
-        } else if (t - lastSeen[i] >= REVISIT_AFTER) this.revisits++;
+          bin.newCells++;
+        } else if (t - lastSeen[i] >= REVISIT_AFTER) {
+          this.revisits++;
+          bin.revisits++;
+        }
         lastSeen[i] = t;
       }
       const share = this.seenCount / Math.max(1, this.freeCount);
@@ -180,21 +214,22 @@ export class SurveyObserver {
       this.local = this.localUnseen(world, self.pos);
       this.belief = this.beliefUncertainty(self.pos, t);
     }
-    const bin = this.local < LOCAL_BINS[0] ? 0 : this.local < LOCAL_BINS[1] ? 1 : 2;
-    this.localTime[bin] += dt;
-    this.localDist[bin] += moved;
+    const lb = this.local < LOCAL_BINS[0] ? 0 : this.local < LOCAL_BINS[1] ? 1 : 2;
+    this.localTime[lb] += dt;
+    this.localDist[lb] += moved;
     if (this.belief !== null) {
       this.beliefSum += this.belief * dt;
       this.beliefTime += dt;
     }
 
-    // 停止・休息を始めた時点の状況
-    const action = this.brain.current?.id ?? null;
+    // 停止・休息を始めた時点の状況 (AF-3 は自分の行動の区分で数える: 止まって見るは停止、その場で向きを変えるは見回しと同じく除く)
+    const action: string | null = this.brain instanceof AfBrain ? this.brain.kind : (this.brain.current?.id ?? null);
+    if (action === 'rest') bin.rest += dt;
     const fatigue = this.brain instanceof DriveBrain ? this.brain.drives.fatigue : null;
     const since = t - this.lastNewTime;
     if (action === 'rest' && this.prevAction !== 'rest') this.rests.add(this.local, since, this.belief, fatigue);
     this.prevAction = action;
-    const still = speed < HALT_SPEED && action !== 'rest' && action !== 'scan';
+    const still = speed < HALT_SPEED && action !== 'rest' && action !== 'scan' && action !== 'turn';
     if (!still) {
       this.stillSince = null;
       this.stillRecorded = false;
@@ -206,6 +241,39 @@ export class SurveyObserver {
       const [l, s, b, f] = this.stillCtx!;
       this.halts.add(l, s, b, f);
     }
+  }
+
+  /** (AF-3) 体の動き: 向きの変化・左右の揺れ・同じ場所への再訪・移動距離 (接触は関係の観察 relations が数える) */
+  private body(world: World, t: number, dt: number, self: { pos: Vec2; heading: number }, moved: number, bin: { distance: number }): void {
+    this.time += dt;
+    bin.distance += moved;
+    if (this.prevHeading !== null) {
+      const dh = wrapAngle(self.heading - this.prevHeading);
+      this.turnSum += Math.abs(dh);
+      if (dh !== 0) {
+        const sign = Math.sign(dh);
+        if (this.lobe !== 0 && Math.sign(this.lobe) !== sign) this.endLobe();
+        this.lobe += dh;
+      }
+    }
+    this.prevHeading = self.heading;
+    const c = Math.floor((self.pos.x + world.cfg.width / 2) / CELL);
+    const r = Math.floor((self.pos.z + world.cfg.depth / 2) / CELL);
+    if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return;
+    const i = r * this.cols + c;
+    const visit = this.placeVisit!;
+    if (i !== this.placeCell && t - visit[i] >= PLACE_REVISIT_AFTER) this.placeRevisits++;
+    this.placeCell = i;
+    visit[i] = t;
+  }
+
+  private endLobe(): void {
+    if (Math.abs(this.lobe) >= SWAY_LOBE) {
+      const sign = Math.sign(this.lobe);
+      if (this.lastLobeSign === -sign) this.sway++;
+      this.lastLobeSign = sign;
+    }
+    this.lobe = 0;
   }
 
   /** 周囲 (視認距離内) の通れる区画のうち、一度も視野に入っていない割合 (観察者) */
@@ -263,6 +331,10 @@ export class SurveyObserver {
       halt: this.halts.summary(),
       beliefCellsKnown: known,
       meanBeliefUncertainty: this.beliefTime > 0 ? this.beliefSum / this.beliefTime : null,
+      turnRate: this.time > 0 ? this.turnSum / this.time : 0,
+      swayReversals: this.sway,
+      placeRevisits: this.placeRevisits,
+      bins: this.bins.map((b) => ({ ...b })),
     };
   }
 }

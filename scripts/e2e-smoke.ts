@@ -358,6 +358,23 @@ try {
     '(AF) 研究用の生理条件 P1 を選んで動かせ、周囲の認識と活動の負担 (観察) が表示される',
     ph.time > 0 && overlayText.includes('生理 P1 (消費 0.25 倍)') && ['周囲の認識と活動の負担 (観察)', '施設のうち視野に入った区画', '活動の負担 (倍率適用前)', '(×0.25)'].every((k) => phText.includes(k)),
   );
+
+  // (AF-3) 研究用モデル AF-3 を選んで動かせる。行動の候補と評価・身体命令・変更の理由が表示される (P1 のまま)
+  await page.getByLabel('知能').selectOption('af3');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(4000);
+  const af3 = await snap(page);
+  const af3Text = await page.locator('#panel').innerText();
+  check(
+    '(AF-3) AF-3 の知能に切り替えて動き、行動の候補と評価 (実現可能性・情報の見込み・負担・継続性・身体命令・変更の理由) が表示される',
+    af3.mindModel === 'af3' && af3.time > 0 && ['行動の候補と評価 (AF-3', '確かに進める距離 / 実現可能性', '情報の見込み 未知 / 既知', '身体命令', '継続性', '最後の変更', '体の向きの変化'].every((k) => af3Text.includes(k)),
+  );
+  await page.screenshot({ path: `${outDir}/${label}-8-af3.png` });
+  await page.getByLabel('知能').selectOption('random');
+  await click(page, '▶ 開始');
+  await page.waitForTimeout(1500);
+  const rw = await snap(page);
+  check('(AF-3) 比較対象のランダムウォークに切り替えて動く', rw.mindModel === 'random' && rw.time > 0);
   await page.getByLabel('生理条件 (研究用。P0 = 現行)').selectOption('P0');
 
   if (mode !== 'dev') {

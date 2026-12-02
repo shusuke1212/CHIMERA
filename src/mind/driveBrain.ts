@@ -4,7 +4,7 @@ import type { Vec2 } from '../core/types';
 import type { MotorCommand } from '../body/body';
 import type { SpeciesProfile } from '../species/profiles';
 import type { BrainContext } from './brain';
-import { Drives, type DriveLevels } from './drives';
+import { Drives, type DriveInput, type DriveLevels } from './drives';
 import type { QLearner } from './learner';
 import { Attention } from './attention';
 import { Memory } from './memory';
@@ -312,6 +312,7 @@ export class DriveBrain implements Mind {
       scanning: this.current?.id === 'scan',
       novelPlace,
       newObjects,
+      ...this.driveInputOverride(),
     });
 
     const d = this.drives;
@@ -325,6 +326,11 @@ export class DriveBrain implements Mind {
       this.history.push([+p.time.toFixed(2), d.energy, d.hunger, d.fatigue, d.curiosity]);
       if (this.history.length > MAX_HISTORY) this.history.shift();
     }
+  }
+
+  /** (AF-3) 内部状態の入力を知能ごとに変える余地。既存の知能では何も変えない */
+  protected driveInputOverride(): Partial<DriveInput> {
+    return {};
   }
 
   // ---------- 評価と選択 ----------

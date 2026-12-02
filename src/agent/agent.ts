@@ -6,6 +6,8 @@ import type { BodySense } from '../body/reflex';
 import { Brain, type MindMode } from '../mind/brain';
 import { DriveBrain } from '../mind/driveBrain';
 import { GoalBrain } from '../mind/goalBrain';
+import { AfBrain } from '../mind/afBrain';
+import { RandomWalkBrain } from '../mind/randomWalkBrain';
 import { driveOptions, type Ablation, type Mind, type MindModel } from '../mind/mind';
 import type { QLearner } from '../mind/learner';
 import type { EpisodeType } from '../mind/memory';
@@ -113,9 +115,13 @@ export class Agent {
     const e01 = this.energy / profile.physiology.maxEnergy;
     this.brain = !opts
       ? new Brain(profile, mode, learner, world.cfg)
-      : opts.goalRetention
-        ? new GoalBrain(profile, learner, world.cfg, e01, opts) // (C1) 目的を運動とは別に保持する
-        : new DriveBrain(profile, learner, world.cfg, e01, opts);
+      : mindModel === 'af3'
+        ? new AfBrain(profile, learner, world.cfg, e01) // (AF-3) 身体的に可能な行動の候補と評価
+        : mindModel === 'random'
+          ? new RandomWalkBrain(profile, learner, world.cfg, e01)
+          : opts.goalRetention
+            ? new GoalBrain(profile, learner, world.cfg, e01, opts) // (C1) 目的を運動とは別に保持する
+            : new DriveBrain(profile, learner, world.cfg, e01, opts);
     this.observer = new ActionObserver(this.brain);
     this.relations = new RelationObserver(this.brain, profile.senses, profile.body.radius);
     this.gaze = new GazeObserver(this.brain, profile);
@@ -165,7 +171,7 @@ export class Agent {
       ground: this.brain instanceof DriveBrain && this.brain.wantsGround && Math.round(time / dt) % 2 === 0 ? groundView(self, senses, world) : undefined,
     };
     // (C2a) 空間の特徴の信念のための、細かい奥行き (毎ステップ) と足元の区画 (0.5m、0.1 秒ごと)
-    if (this.brain instanceof GoalBrain && this.brain.wantsSpace) {
+    if ((this.brain instanceof GoalBrain && this.brain.wantsSpace) || this.brain instanceof AfBrain) {
       percept.surfaces = surfaceScan(self, senses, world);
       // 足元は近く (6m 以内) だけを細かく、0.2 秒ごとに見る (遠くの地面は B1 の 1m の区画で見ている)
       if (Math.round(time / dt) % 4 === 1) percept.floor = groundView(self, senses, world, 0.5, FLOOR_RANGE);
