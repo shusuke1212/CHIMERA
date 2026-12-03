@@ -16,6 +16,8 @@
  *   npx tsx scripts/afr-review.ts body <施設> [試行数=5]        身体の感覚 (進めないと感じたこと) の比較: v1 = dev.16 / held = dev.17
  *   npx tsx scripts/afr-review.ts reach <施設> [試行数=5]       移動の予測 (体の幅) の比較: v1 = dev.17 / body = dev.18 (接触・壁沿い・隙間の通過は観察者の値)
  *   npx tsx scripts/afr-review.ts stage2 <施設> [試行数=5]      段階 2 の比較: dev18 (比較基準) / dev20 (施設に依存しない空間の記憶・進めなかった経験を障害物にしない)
+ *   npx tsx scripts/afr-review.ts stage3 <施設> [試行数=5]      段階 3 の比較: dev18 / dev20 / dev21 (情報の予測と実際の視線・観察の整合)
+ *   npx tsx scripts/afr-review.ts gaze <施設> [試行数=5]        行動の種類ごとの実際の視線 (dev20 / dev21)
  * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)。AFR_REACH=v1|body で移動の予測の方式 (既定 body = dev.18)
  * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
  */
@@ -701,6 +703,149 @@ if (mode === 'reach' || mode === 'stage2') {
           (gaps ? ` ${acc.gap.map((x) => per(x)).join('/')} |` : '') +
           (s2 ? ` ${per(outer, 0)} | ${per(stallOnly, 1)} | ${f(mem / 1048576, 2)} |` : ''),
       );
+    }
+  Object.assign(AFR, saved);
+}
+
+if (mode === 'stage3') {
+  // (dev.21、§18) 情報の予測と、実際の視線・観察の整合。dev18 (比較基準) / dev20 / dev21 を同じ施設・シード・初期条件で比べる。
+  // 予測した区画のうち行動の終わりまでに判断できた割合は観察者の集計 (個体の記憶の値を読むだけ)
+  const variants = ['dev18', 'dev20', 'dev21'] as const;
+  const saved = setAfrStage('dev21');
+  AFR.keepViews = true;
+  console.log(`### ${scenarioId} 段階 3 の比較 (${N} 試行、シード 1〜。dev18 = 比較基準、dev20、dev21)`);
+  console.log(
+    '| 条件 | 実際に分かった区画 ÷ 予測 (移動・後退 / 止まって見る・向きを変える・休む) | 予測した区画のうち終わりまでに判断できた割合 (移動 / 止まって見る等) | 予測した区画のうち、行動の間に実際の視野 (頭の向き ± 視野角の半分、6m 以内) に入った割合 (移動 / 止まって見る等) | 同じ割合を最後まで行った行動だけで (移動 / 止まって見る・向きを変える / 休む、回/試行) | 選んだ回数 (移動 / 止まって見る / 向きを変える / 休む、回/試行) | 時間の割合 (移動 / 止まって見る / 休む) | 移動 1 回の見込みの時間 (秒) | 視線の切り替え (回/分) | 新しく見た区画 | 移動距離 m | 旋回 rad/s | 食べた数 | 生存時間 |',
+  );
+  console.log(`| ${Array(14).fill('---').join(' | ')} |`);
+  for (const species of ['monkey', 'cat'] as const)
+    for (const st of variants) {
+      setAfrStage(st);
+      AFR.keepViews = true;
+      const grp: Record<string, { l: number; n: number; k: number }> = {};
+      const acc = { pm: 0, rm: 0, ps: 0, rs: 0, hm: 0, nm: 0, hs: 0, ns: 0, lm: 0, ls: 0, cm: 0, cnm: 0, cs: 0, cns: 0, km: 0, ks: 0, move: 0, stand: 0, turn: 0, rest: 0, tm: 0, ts: 0, tr: 0, T: 0, nT: 0, sw: 0, cells: 0, dist: 0, turnRate: 0, ate: 0, surv: 0 };
+      for (let k = 1; k <= N; k++) {
+        const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' } as ExperimentConfig, k);
+        const b = sim.agents[0].brain as AfrBrain;
+        const chosen = new Map<object, number[]>();
+        const done = new WeakSet<object>();
+        const looked = new Map<object, Set<number>>();
+        const fovHalf = (b.profile.senses.fovDeg * Math.PI) / 360;
+        while (!sim.done) {
+          sim.step();
+          const p = b.lastPercept!;
+          const a = b.afAction;
+          if (a?.kind === 'move' || a?.kind === 'back') acc.tm += p.dt;
+          if (a?.kind === 'stand' || a?.kind === 'turn') acc.ts += p.dt;
+          if (a?.kind === 'rest') acc.tr += p.dt;
+          const ch = b.records.at(-1);
+          // 観察者の集計: 予測した区画が、実際の視線の向きの視野に入ったか
+          if (ch && chosen.has(ch) && !ch.end) {
+            const g = p.heading + (p.head ?? 0);
+            const seen = looked.get(ch)!;
+            for (const i of chosen.get(ch)!) {
+              if (seen.has(i)) continue;
+              const q = b.space.cellCenter(i);
+              const d = Math.hypot(q.x - p.pos.x, q.z - p.pos.z);
+              if (d <= AFR.floorRange && Math.abs(wrapAngle(Math.atan2(q.z - p.pos.z, q.x - p.pos.x) - g)) <= fovHalf) seen.add(i);
+            }
+          }
+          if (ch && !chosen.has(ch)) {
+            looked.set(ch, new Set());
+            chosen.set(ch, b.lastDetail.get(ch.key)?.views?.cells ?? []);
+            acc[ch.kind === 'back' ? 'move' : (ch.kind as 'move' | 'stand' | 'turn' | 'rest')]++;
+            if (ch.kind === 'move') {
+              acc.T += ch.pred.T;
+              acc.nT++;
+            }
+          }
+          for (const r of b.records.slice(-3)) {
+            if (!r.real || !r.end || done.has(r) || !chosen.has(r)) continue;
+            done.add(r);
+            const mv = r.kind === 'move' || r.kind === 'back';
+            const frac = r.pred.T > 0 ? Math.min(1, r.real.T / r.pred.T) : 1;
+            const pc = (r.pred.cells + r.pred.recheck) * frac;
+            const cells = chosen.get(r)!;
+            const hit = cells.filter((i) => b.isDetermined(i)).length;
+            const full = r.end === 'completed' || r.end === 'edge';
+            if (full) {
+              const g = (grp[mv ? 'move' : r.kind === 'rest' ? 'rest' : 'stand'] ??= { l: 0, n: 0, k: 0 });
+              g.l += looked.get(r)!.size;
+              g.n += cells.length;
+              g.k++;
+            }
+            if (mv) {
+              acc.pm += pc;
+              acc.rm += r.real.cells;
+              acc.hm += hit;
+              acc.lm += looked.get(r)!.size;
+              acc.nm += cells.length;
+            } else {
+              acc.ps += pc;
+              acc.rs += r.real.cells;
+              acc.hs += hit;
+              acc.ls += looked.get(r)!.size;
+              acc.ns += cells.length;
+            }
+          }
+        }
+        const m = sim.finalize().agents[0];
+        acc.sw += b.attention!.switches / (m.survivalTime / 60);
+        acc.cells += m.survey?.newCells ?? 0;
+        acc.dist += m.distance;
+        acc.turnRate += m.survey?.turnRate ?? 0;
+        acc.ate += m.foodEaten;
+        acc.surv += m.survivalTime;
+      }
+      const per = (x: number, d = 1) => f(x / N, d);
+      const pc = (x: number, n: number) => `${f((100 * x) / Math.max(1e-9, n), 0)}%`;
+      console.log(
+        `| ${species} ${st} | ${f(acc.rm / acc.pm, 2)} / ${f(acc.rs / acc.ps, 2)} | ${pc(acc.hm, acc.nm)} / ${pc(acc.hs, acc.ns)} | ${pc(acc.lm, acc.nm)} / ${pc(acc.ls, acc.ns)} | ${(['move', 'stand', 'rest'] as const).map((k) => (grp[k] ? `${pc(grp[k].l, grp[k].n)} (${per(grp[k].k)})` : '—')).join(' / ')} | ${per(acc.move)} / ${per(acc.stand)} / ${per(acc.turn)} / ${per(acc.rest)} | ${pc(acc.tm, acc.surv)} / ${pc(acc.ts, acc.surv)} / ${pc(acc.tr, acc.surv)} | ${f(acc.T / acc.nT, 2)} | ${per(acc.sw)} | ${per(acc.cells, 0)} | ${per(acc.dist)} | ${per(acc.turnRate, 2)} | ${per(acc.ate)} | ${per(acc.surv, 0)} |`,
+      );
+    }
+  AFR.keepViews = false;
+  Object.assign(AFR, saved);
+}
+
+if (mode === 'gaze') {
+  // (dev.21、§18.4) 行動の種類ごとの実際の視線: 頭の角度、行動の向き (向きを変えるは変えた先) と視線のずれ、視線の切り替え、
+  // 注意の情報の項 (好奇心 × 不確かさの最大) と切り替えに必要な差 (ATTENTION.switchMargin) の比較。観察者の集計
+  console.log(`### ${scenarioId} 行動の種類ごとの視線 (${N} 試行、シード 1〜。dev20 / dev21)`);
+  console.log('| 条件 | 行動 | ステップ/試行 | 頭の角度 (平均の絶対値) | 行動の向きと視線のずれ | 視線の切り替え (回/分) | 好奇心 | 注意の不確かさ (方向の最大) | 情報の項 (好奇心 × 不確かさの最大) |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  const saved = setAfrStage('dev21');
+  const deg = (x: number) => `${f((x * 180) / Math.PI, 0)}°`;
+  for (const species of ['monkey', 'cat'] as const)
+    for (const st of ['dev20', 'dev21'] as const) {
+      setAfrStage(st);
+      const acc: Record<string, { n: number; head: number; off: number; sw: number; cur: number; u: number; info: number }> = {};
+      for (let k = 1; k <= N; k++) {
+        const s = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' } as ExperimentConfig, k);
+        const b = s.agents[0].brain as AfrBrain;
+        let lastSw = 0;
+        while (!s.done) {
+          s.step();
+          const a = b.afAction;
+          const p = b.lastPercept!;
+          const at = b.attention!;
+          if (!a) continue;
+          const x = (acc[a.kind] ??= { n: 0, head: 0, off: 0, sw: 0, cur: 0, u: 0, info: 0 });
+          const um = Math.max(0, ...at.last.map((c) => c.uncertainty));
+          x.n++;
+          x.head += Math.abs(p.head ?? 0);
+          x.off += Math.abs(wrapAngle(p.heading + (p.head ?? 0) - a.direction));
+          x.sw += at.switches - lastSw;
+          x.cur += b.drives.curiosity;
+          x.u += um;
+          x.info += b.drives.curiosity * um;
+          lastSw = at.switches;
+        }
+      }
+      for (const k of ['move', 'back', 'turn', 'stand', 'rest']) {
+        const x = acc[k];
+        if (!x) continue;
+        console.log(`| ${species} ${st} | ${k} | ${f(x.n / N, 0)} | ${deg(x.head / x.n)} | ${deg(x.off / x.n)} | ${f((x.sw / x.n) * 1200)} | ${f(x.cur / x.n, 2)} | ${f(x.u / x.n, 3)} | ${f(x.info / x.n, 3)} |`);
+      }
     }
   Object.assign(AFR, saved);
 }

@@ -11,6 +11,7 @@ import type { OptionId } from './options';
 import type { Percept } from './perception';
 import { SpaceBelief, TALL, type SpaceChannel } from './spaceBelief';
 import { TRAVERSAL, assessCell, type CellAssessment } from './traversal';
+import type { AttentionField } from './attention';
 
 /**
  * (afr) AF 系の再設計の研究用モデル (docs/DESIGN_AFR.md)。研究仮説の実装で、評価理論の妥当性は検証の対象。
@@ -118,26 +119,36 @@ export const AFR = {
    * 'obstacle' = dev.18 まで (区画に障害物があるとみなし、位置の分からないものは区画の中心にあると推定する)
    */
   stallModel: 'tried' as 'tried' | 'obstacle',
+  /**
+   * (dev.21) 情報の予測と、実際の視線・観察の整合 (§18)。
+   * 'aligned' = 移動の予測では、各地点で進む向きの視野 (視野角の範囲) だけを数える (頭を振って見回す時間は移動の時間に入っていないため)。
+   *   止まって見る・向きを変える・休むは、頭を振って見回す (その時間を所要時間に入れる。dev.20 と同じ)。
+   *   頭の注意 (どこを見るか) の不確かさは、afr 自身の空間の記憶と同じ予測 (今の位置から識別できると見込む区画・再確認の見込み) から求める (既定)。
+   * 'v1' = dev.20 まで (移動の各地点でも頭を振って見回した分の情報を数える。注意は別の 1m の空間の知識を使う。KI-16)
+   */
+  gazeModel: 'aligned' as 'aligned' | 'v1',
 };
 
 /**
  * (dev.19) afr の段階ごとの設定 (比較基準の固定)。修正のたびに新しい段階を足し、以前の段階はここで再現できる状態を保つ。
  * 'dev18' = dev.18 時点の既定 (段階 1 で比較基準として固定。指紋は tests/afr.test.ts で検査)
  */
-export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20';
-type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel'>;
-const OLD = { memoryModel: 'world', stallModel: 'obstacle' } as const;
+export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21';
+type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel' | 'gazeModel'>;
+const OLD = { memoryModel: 'world', stallModel: 'obstacle', gazeModel: 'v1' } as const;
 export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
   dev15: { infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1', ...OLD },
   dev16: { infoModel: 'sightline', findModel: 'searched', bodySense: 'v1', reachModel: 'v1', ...OLD },
   dev17: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'v1', ...OLD },
   dev18: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', ...OLD },
   /** 段階 2: 施設に依存しない空間の記憶と、進めなかった経験を障害物の位置にしない */
-  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried' },
+  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'v1' },
+  /** 段階 3: 情報の予測を実際の視線・観察の時間に合わせる */
+  dev21: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'aligned' },
 };
 /** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
 export function setAfrStage(stage: AfrStage): AfrStageFlags {
-  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel };
+  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel };
   Object.assign(AFR, AFR_STAGES[stage]);
   return prev;
 }
@@ -364,6 +375,34 @@ export class AfrBrain extends AfBrain {
     this.searched = new Uint8Array(this.space.size);
     this.unconfirmed = new Uint8Array(this.space.size);
     this.space.listener = (ch, i) => this.onEvidence(ch, i);
+    // (dev.21) 頭の注意は、afr 自身の情報の予測と同じ記憶・同じ見込みから、どこを見るかを決める
+    if (AFR.gazeModel === 'aligned' && this.attention) this.attention.fieldSource = (x) => this.gazeField(x);
+  }
+
+  /** (dev.21) 直近の評価で、今の位置から (頭を振って) 識別できると見込んだ区画と、再確認の見込み (評価の時刻の値) */
+  private gaze: { cells: Set<number>; recheck: Map<number, number> } | null = null;
+
+  /**
+   * (dev.21) 頭の注意の不確かさ (§18.2)。足元の知覚の範囲の区画ごとに: 識別できると見込み、まだ判断できていない区画は 1、
+   * 再確認の見込みのある区画はその値、それ以外は 0。止まって見るときの情報の予測と同じ区画・同じ値なので、予測した情報を実際に見に行く
+   */
+  private gazeField(x: { pos: Vec2; time: number }): AttentionField {
+    const sb = this.space;
+    const ux: number[] = [];
+    const uz: number[] = [];
+    const u: number[] = [];
+    const g = this.gaze;
+    for (const i of sb.cellsWithin(x.pos, AFR.floorRange)) {
+      const c = sb.cellCenter(i);
+      const dx = c.x - x.pos.x;
+      const dz = c.z - x.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d < sb.cellSize * 0.5) continue;
+      ux.push(dx / d);
+      uz.push(dz / d);
+      u.push(!g ? 0 : g.cells.has(i) && !this.determined[i] ? 1 : (g.recheck.get(i) ?? 0));
+    }
+    return { ux, uz, u };
   }
 
   /** 証拠の「今もそのままである」見込みは、構造の変わりやすさの推定で決まる (内容は消さない。§2.2) */
@@ -1134,7 +1173,9 @@ export class AfrBrain extends AfBrain {
     };
     const vS = this.volatility('structure');
     const own = sb.cellOf(p.pos);
-    const half = Math.min(Math.PI, b.headRange + (s.fovDeg * Math.PI) / 360);
+    // 頭を振って見回したときに見える範囲 (の半分) と、頭を動かさずに見える範囲 (視野角の半分)
+    const sweepHalf = Math.min(Math.PI, b.headRange + (s.fovDeg * Math.PI) / 360);
+    const fovHalf = (s.fovDeg * Math.PI) / 360;
     type View = { cells: Set<number>; recheck: Map<number, number>; clear: Set<number>; frontier: Set<number>; shadow: Set<number> };
     const views = new Map<string, View>();
     const E = s.eyeHeight;
@@ -1146,8 +1187,8 @@ export class AfrBrain extends AfBrain {
      *   そこまで視線が通ればその区画自体は見える (床か面かが分かる) が、その先は根拠が無いので数えない。
      * 'v1' (dev.15): 面の高さによる死角を考えない。
      */
-    const view = (pos: Vec2, facing: number, outsideOf?: number): View => {
-      const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)}`;
+    const view = (pos: Vec2, facing: number, outsideOf?: number, half = sweepHalf): View => {
+      const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)},${half === sweepHalf ? '' : 'f'}`;
       let v = views.get(key);
       if (v) return v;
       v = { cells: new Set(), recheck: new Map(), clear: new Set(), frontier: new Set(), shadow: new Set() };
@@ -1157,7 +1198,7 @@ export class AfrBrain extends AfBrain {
       const self = sight ? sb.cellOf(pos) : own;
       for (let r = 0; r < n; r++) {
         const ang = facing - half + (r + 0.5) * dTheta;
-        if (outsideOf !== undefined && Math.abs(wrapAngle(ang - outsideOf)) <= half) continue;
+        if (outsideOf !== undefined && Math.abs(wrapAngle(ang - outsideOf)) <= sweepHalf) continue;
         const ux = Math.cos(ang);
         const uz = Math.sin(ang);
         let last = -1;
@@ -1281,14 +1322,14 @@ export class AfrBrain extends AfBrain {
       eatT: number;
     };
     const raws: Raw[] = [];
-    const viewOf = (pts: { pos: Vec2; facing: number }[], outsideOf?: number) => {
+    const viewOf = (pts: { pos: Vec2; facing: number }[], outsideOf?: number, half = sweepHalf) => {
       const cells = new Set<number>();
       const rc = new Map<number, number>();
       const clear = new Set<number>();
       const frontier = new Set<number>();
       const shadow = new Set<number>();
       for (const q of pts) {
-        const v = view(q.pos, q.facing, outsideOf);
+        const v = view(q.pos, q.facing, outsideOf, half);
         for (const i of v.cells) cells.add(i);
         for (const [i, x] of v.recheck) rc.set(i, x);
         for (const i of v.clear) clear.add(i);
@@ -1303,6 +1344,12 @@ export class AfrBrain extends AfBrain {
     };
     const sweep = (4 * b.headRange) / b.headTurnRate;
     const here = viewOf([{ pos: p.pos, facing: p.heading }]);
+    if (AFR.gazeModel === 'aligned') {
+      const hv = view(p.pos, p.heading);
+      this.gaze = { cells: hv.cells, recheck: hv.recheck };
+    }
+    // (dev.21) 移動中は頭を振って見回す時間を所要時間に入れないので、各地点で見えるのは進む向きの視野だけ ('aligned')
+    const moveHalf = AFR.gazeModel === 'aligned' ? fovHalf : sweepHalf;
     const still = { speedLevel: null, speed: 0, knownFree: 0, blockedAt: Infinity, reach: 0, feasibility: 1 };
     raws.push({ c: { key: 'stand', kind: 'stand', direction: p.heading, ...still }, T: sweep, dist: 0, run: false, rest: false, ...here, eat: null, eatT: 0 });
     // 休む: 知覚と注意は休息中も働く (止まって見ると同じ見込み)。終わりは疲労が回復するまで
@@ -1359,7 +1406,7 @@ export class AfrBrain extends AfBrain {
         for (let u = AFR.viewpointSpacing; u < L; u += AFR.viewpointSpacing) pts.push({ pos: { x: p.pos.x + ux * u, z: p.pos.z + uz * u }, facing });
         pts.push({ pos: { x: p.pos.x + ux * L, z: p.pos.z + uz * L }, facing });
       }
-      const vw = ok ? viewOf(pts) : { cells: new Set<number>(), recheck: 0, basis: { clear: 0, frontier: 0, shadow: 0 }, views: undefined };
+      const vw = ok ? viewOf(pts, undefined, moveHalf) : { cells: new Set<number>(), recheck: 0, basis: { clear: 0, frontier: 0, shadow: 0 }, views: undefined };
       const T = ok ? L / v + v / b.accel : AFR.evaluateEvery;
       // 食べる見込み: この運動の道筋で口が届く食べ物、または終えた位置から確かに通れる直線で届く食べ物 (行動の 1 つ先まで。§11.2)
       let eat: AfrDetail['eat'] = null;

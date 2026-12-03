@@ -80,6 +80,11 @@ export class Attention {
   switches = 0;
   last: GazeCandidate[] = [];
   private nextEval = 0;
+  /**
+   * (afr dev.21) 不確かさの源を差し替える。指定があれば、空間の知識 (1m) の代わりに、この関数が返す区画の方向と値を使う
+   * (afr は自分の情報の予測と同じ記憶・同じ見込みを渡す。docs/DESIGN_AFR.md §18)。他のモデルでは null で、挙動は変わらない
+   */
+  fieldSource: ((x: AttentionInput) => AttentionField) | null = null;
 
   constructor(
     private readonly params: AttentionParams,
@@ -125,6 +130,7 @@ export class Attention {
 
   /** 視認距離の中の区画の方向 (単位ベクトル) と不確かさ (評価 1 回につき 1 度だけ求める) */
   private field(x: AttentionInput): Field {
+    if (this.fieldSource) return this.fieldSource(x);
     const k = this.knowledge;
     const R = this.params.range;
     const cs = k.cellSize;
@@ -184,11 +190,13 @@ export class Attention {
   }
 }
 
-interface Field {
+/** 視線の候補を評価するための区画の方向 (単位ベクトル) と不確かさ (0〜1) */
+export interface AttentionField {
   ux: number[];
   uz: number[];
   u: number[];
 }
+type Field = AttentionField;
 
 function clampRel(a: number, lim: number): number {
   return a < -lim ? -lim : a > lim ? lim : a;
