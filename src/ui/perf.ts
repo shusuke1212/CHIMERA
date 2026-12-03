@@ -216,16 +216,22 @@ export class PerfMonitor {
     ta.remove();
     // 2. できなければクリップボードの機能を試す (許可の確認が終わらない環境があるので 1 秒で打ち切る)
     if (!ok && navigator.clipboard) {
-      ok = await Promise.race([
-        navigator.clipboard.writeText(s).then(
-          () => true,
-          () => false,
-        ),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 1000)),
-      ]);
+      try {
+        ok = await Promise.race([
+          navigator.clipboard.writeText(s).then(
+            () => true,
+            () => false,
+          ),
+          new Promise<boolean>((r) => setTimeout(() => r(false), 1000)),
+        ]);
+      } catch {
+        ok = false;
+      }
     }
     // 3. どちらもできなければ、選択できる文字として表示する (手で選んでコピーする)
     if (!ok) this.showText(s);
+    // 結果を残す (自動確認用。表示の文字は 3 秒で戻る)
+    this.box.dataset.copy = ok ? 'copied' : 'shown';
     b.textContent = ok ? 'コピーしました' : '下の文字を選んでコピーしてください';
     setTimeout(() => (b.textContent = 'コピー'), 3000);
   }

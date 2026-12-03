@@ -414,10 +414,11 @@ try {
     check('(dev.19) 計測結果を JSON ファイルとして保存でき、版・知能・速さごとの値が入る', body.kind === 'chimera-perf' && body.meta.mind === 'afr' && !!body.meta.version && !!r10 && r10.simMsPerStep > 0, r10 ? `10×: ${r10.simMsPerStep} ms/歩・実際の速さ ${r10.achievedSpeed}` : 'なし');
     await pp.getByTestId('perf-copy').click();
     // コピーできたか、できない環境では選んでコピーできる文字が表示される (dev.20: Edge の自動確認でクリップボードの許可が終わらなかったため)
-    await pp.waitForFunction(() => /コピーしました|選んでコピー/.test(document.querySelector('[data-testid="perf-copy"]')?.textContent ?? ''), null, { timeout: 3000 }).catch(() => {});
-    const copied = await pp.getByTestId('perf-copy').innerText();
-    const shownText = copied.includes('選んでコピー') ? await pp.locator('[data-testid="perf"] textarea').inputValue() : '';
-    check('(dev.19) 計測結果をコピーできる (できない環境では、選んでコピーできる文字が表示される)', /コピーしました/.test(copied) || shownText.includes('CHIMERA 処理負荷'), copied);
+    // 結果は data-copy に残る (表示の文字は 3 秒で戻るので、遅い環境でも読めるように)
+    await pp.waitForFunction(() => !!(document.querySelector('[data-testid="perf"]') as HTMLElement | null)?.dataset.copy, null, { timeout: 10000, polling: 100 }).catch(() => {});
+    const copied = (await pp.locator('[data-testid="perf"]').getAttribute('data-copy')) ?? 'なし';
+    const shownText = copied === 'shown' ? await pp.locator('[data-testid="perf"] textarea').inputValue() : '';
+    check('(dev.19) 計測結果をコピーできる (できない環境では、選んでコピーできる文字が表示される)', copied === 'copied' || shownText.includes('CHIMERA 処理負荷'), copied);
     await pp.close();
   }
 
