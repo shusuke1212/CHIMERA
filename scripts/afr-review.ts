@@ -22,7 +22,7 @@
  * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
  */
 import { DEFAULT_CONFIG, createSimulation, runExperiment, type ExperimentConfig } from '../src/experiment/runner';
-import { AFR, AFR_ENDS, AFR_STOPS, AfrBrain, setAfrStage, type AfrSummary, type AfrTerm } from '../src/mind/afrBrain';
+import { AFR, AFR_ENDS, AFR_STOPS, AfrBrain, setAfrStage, type AfrStage, type AfrSummary, type AfrTerm } from '../src/mind/afrBrain';
 import { assessCell, bodyCapabilities } from '../src/mind/traversal';
 import type { MindModel } from '../src/mind/mind';
 import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
@@ -710,10 +710,11 @@ if (mode === 'reach' || mode === 'stage2') {
 if (mode === 'stage3') {
   // (dev.21、§18) 情報の予測と、実際の視線・観察の整合。dev18 (比較基準) / dev20 / dev21 を同じ施設・シード・初期条件で比べる。
   // 予測した区画のうち行動の終わりまでに判断できた割合は観察者の集計 (個体の記憶の値を読むだけ)
-  const variants = ['dev18', 'dev20', 'dev21'] as const;
+  // 環境変数 AFR_STAGES で比べる段階を選べる (既定 dev18,dev20,dev21)
+  const variants = (process.env.AFR_STAGES ?? 'dev18,dev20,dev21').split(',') as AfrStage[];
   const saved = setAfrStage('dev21');
   AFR.keepViews = true;
-  console.log(`### ${scenarioId} 段階 3 の比較 (${N} 試行、シード 1〜。dev18 = 比較基準、dev20、dev21)`);
+  console.log(`### ${scenarioId} 段階 3 の比較 (${N} 試行、シード 1〜。${variants.join(' / ')})`);
   console.log(
     '| 条件 | 実際に分かった区画 ÷ 予測 (移動・後退 / 止まって見る・向きを変える・休む) | 予測した区画のうち終わりまでに判断できた割合 (移動 / 止まって見る等) | 予測した区画のうち、行動の間に実際の視野 (頭の向き ± 視野角の半分、6m 以内) に入った割合 (移動 / 止まって見る等) | 同じ割合を最後まで行った行動だけで (移動 / 止まって見る・向きを変える / 休む、回/試行) | 選んだ回数 (移動 / 止まって見る / 向きを変える / 休む、回/試行) | 時間の割合 (移動 / 止まって見る / 休む) | 移動 1 回の見込みの時間 (秒) | 視線の切り替え (回/分) | 新しく見た区画 | 移動距離 m | 旋回 rad/s | 食べた数 | 生存時間 |',
   );
@@ -810,13 +811,13 @@ if (mode === 'stage3') {
 if (mode === 'gaze') {
   // (dev.21、§18.4) 行動の種類ごとの実際の視線: 頭の角度、行動の向き (向きを変えるは変えた先) と視線のずれ、視線の切り替え、
   // 注意の情報の項 (好奇心 × 不確かさの最大) と切り替えに必要な差 (ATTENTION.switchMargin) の比較。観察者の集計
-  console.log(`### ${scenarioId} 行動の種類ごとの視線 (${N} 試行、シード 1〜。dev20 / dev21)`);
+  console.log(`### ${scenarioId} 行動の種類ごとの視線 (${N} 試行、シード 1〜。${process.env.AFR_STAGES ?? 'dev20,dev21'})`);
   console.log('| 条件 | 行動 | ステップ/試行 | 頭の角度 (平均の絶対値) | 行動の向きと視線のずれ | 視線の切り替え (回/分) | 好奇心 | 注意の不確かさ (方向の最大) | 情報の項 (好奇心 × 不確かさの最大) |');
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   const saved = setAfrStage('dev21');
   const deg = (x: number) => `${f((x * 180) / Math.PI, 0)}°`;
   for (const species of ['monkey', 'cat'] as const)
-    for (const st of ['dev20', 'dev21'] as const) {
+    for (const st of (process.env.AFR_STAGES ?? 'dev20,dev21').split(',') as AfrStage[]) {
       setAfrStage(st);
       const acc: Record<string, { n: number; head: number; off: number; sw: number; cur: number; u: number; info: number }> = {};
       for (let k = 1; k <= N; k++) {
