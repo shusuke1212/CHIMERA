@@ -110,4 +110,4 @@ npm run profile -- --afr-stage dev18 --out results/profile.md
 
 | 段階 | 版 | afr の 1 ステップ (sight-detour サル型) | 変化の原因 |
 | --- | --- | ---: | --- |
-| 比較基準 | dev.18 | 1.59 ms (評価 1.14・通れる範囲 0.19) | — |
+| 比較基準 | dev.18 | 1.59 ms (評価 1.14・通れる範囲 0.19) | — (評価が約 85% を占め、評価のステップに負荷が集中することは `KNOWN_ISSUES.md` KI-17 に記録) |

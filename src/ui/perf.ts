@@ -200,21 +200,48 @@ export class PerfMonitor {
 
   private async copy(b: HTMLButtonElement): Promise<void> {
     const s = this.plainText();
+    // 1. 押した直後に選択してコピーする (ブラウザの許可を待たない。多くのブラウザで使える)
+    const ta = document.createElement('textarea');
+    ta.value = s;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;';
+    document.body.append(ta);
+    ta.select();
     let ok = false;
     try {
-      await navigator.clipboard.writeText(s);
-      ok = true;
-    } catch {
-      // クリップボードが使えない環境では、選択してコピーする
-      const ta = document.createElement('textarea');
-      ta.value = s;
-      document.body.append(ta);
-      ta.select();
       ok = document.execCommand('copy');
-      ta.remove();
+    } catch {
+      ok = false;
     }
-    b.textContent = ok ? 'コピーしました' : 'コピーできません';
-    setTimeout(() => (b.textContent = 'コピー'), 1500);
+    ta.remove();
+    // 2. できなければクリップボードの機能を試す (許可の確認が終わらない環境があるので 1 秒で打ち切る)
+    if (!ok && navigator.clipboard) {
+      ok = await Promise.race([
+        navigator.clipboard.writeText(s).then(
+          () => true,
+          () => false,
+        ),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 1000)),
+      ]);
+    }
+    // 3. どちらもできなければ、選択できる文字として表示する (手で選んでコピーする)
+    if (!ok) this.showText(s);
+    b.textContent = ok ? 'コピーしました' : '下の文字を選んでコピーしてください';
+    setTimeout(() => (b.textContent = 'コピー'), 3000);
+  }
+
+  private showText(s: string): void {
+    let area = this.box.querySelector('textarea');
+    if (!area) {
+      area = document.createElement('textarea');
+      area.rows = 6;
+      area.style.cssText = 'width:100%;font-size:11px;';
+      area.setAttribute('readonly', '');
+      this.box.append(area);
+    }
+    area.value = s;
+    area.focus();
+    area.select();
   }
 
   private save(): void {

@@ -102,22 +102,42 @@ export const AFR = {
    * 'v1' = dev.17 の方式 (体の中心線の上の区画だけを調べる)。修正前の再現・比較用
    */
   reachModel: 'body' as 'body' | 'v1',
+  /**
+   * (dev.20) 空間の記憶の格子をどこに置くか (§17.1)。
+   * 'self' = 最初に知覚したときの自分の位置を中心に、記憶の容量 (memoryExtent 四方) の格子を置く (既定)。施設の大きさ・外周の位置を使わない。
+   *   外壁も他の面と同じに知覚と接触で記録される。容量の外は「記録できない (分からない)」で、障害物にも「何も無い」にもしない
+   * 'world' = dev.18 まで (施設の大きさの格子。外周を最初から知っているのと同じ。KI-15)
+   */
+  memoryModel: 'self' as 'self' | 'world',
+  /** (dev.20) 記憶の容量 (m 四方)。施設の大きさとは関係のない、個体の記憶の大きさ (仮置き。変更できる) */
+  memoryExtent: 64,
+  /**
+   * (dev.20) 進めなかった経験 (速さが落ちた・止まった) の扱い (§17.2)。
+   * 'tried' = 障害物の位置の証拠にしない。その区画を「動こうとしたが分からない」として「確かに通れる」から外す (既定)。
+   *   未探索 (証拠が無い) と、動こうとして分からなかった (進めなかった証拠がある) は、記憶の上で区別される
+   * 'obstacle' = dev.18 まで (区画に障害物があるとみなし、位置の分からないものは区画の中心にあると推定する)
+   */
+  stallModel: 'tried' as 'tried' | 'obstacle',
 };
 
 /**
  * (dev.19) afr の段階ごとの設定 (比較基準の固定)。修正のたびに新しい段階を足し、以前の段階はここで再現できる状態を保つ。
  * 'dev18' = dev.18 時点の既定 (段階 1 で比較基準として固定。指紋は tests/afr.test.ts で検査)
  */
-export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18';
-export const AFR_STAGES: Record<AfrStage, Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel'>> = {
-  dev15: { infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1' },
-  dev16: { infoModel: 'sightline', findModel: 'searched', bodySense: 'v1', reachModel: 'v1' },
-  dev17: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'v1' },
-  dev18: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body' },
+export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20';
+type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel'>;
+const OLD = { memoryModel: 'world', stallModel: 'obstacle' } as const;
+export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
+  dev15: { infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1', ...OLD },
+  dev16: { infoModel: 'sightline', findModel: 'searched', bodySense: 'v1', reachModel: 'v1', ...OLD },
+  dev17: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'v1', ...OLD },
+  dev18: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', ...OLD },
+  /** 段階 2: 施設に依存しない空間の記憶と、進めなかった経験を障害物の位置にしない */
+  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried' },
 };
 /** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
-export function setAfrStage(stage: AfrStage): Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel'> {
-  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel };
+export function setAfrStage(stage: AfrStage): AfrStageFlags {
+  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel };
   Object.assign(AFR, AFR_STAGES[stage]);
   return prev;
 }
@@ -348,7 +368,14 @@ export class AfrBrain extends AfBrain {
 
   /** 証拠の「今もそのままである」見込みは、構造の変わりやすさの推定で決まる (内容は消さない。§2.2) */
   protected override createSpace(world: { width: number; depth: number }, radius: number): SpaceBelief {
-    return new SpaceBelief(world.width, world.depth, radius, 0.5, (ch) => (STRUCT.has(ch) ? 1 / this.volatility('structure') : 60));
+    const tau = (ch: SpaceChannel) => (STRUCT.has(ch) ? 1 / this.volatility('structure') : 60);
+    // (dev.20) 施設の大きさを使わず、自分の記憶の容量の格子を最初の知覚の位置に置く
+    const sb =
+      AFR.memoryModel === 'self'
+        ? new SpaceBelief(AFR.memoryExtent, AFR.memoryExtent, radius, 0.5, tau, 'self')
+        : new SpaceBelief(world.width, world.depth, radius, 0.5, tau);
+    sb.stallAsObstacle = AFR.stallModel === 'obstacle';
+    return sb;
   }
 
   /** 変わりやすさ (1/秒): (事前の 1 回分 + 起きた回数) / (事前の時間 + 再確認までの経過時間の合計) */
@@ -386,6 +413,17 @@ export class AfrBrain extends AfBrain {
   }
 
   /** 発見の経験 (表示・観察用) */
+  /**
+   * (dev.20) この個体の空間の記憶のメモリ (バイト): 空間の信念の配列と、afr が区画ごとに持つ配列 (判断できた・確かめた時刻・探した・確認できなかった)。
+   * 頭の注意の空間の知識 (1m の区画) も含める。複数の個体では個体の数に比例する
+   */
+  memoryBytes(): { space: number; afr: number; knowledge: number; total: number } {
+    const space = this.space.memoryBytes();
+    const afr = this.determined.byteLength + this.confirmedAt.byteLength + this.searched.byteLength + this.unconfirmed.byteLength;
+    const knowledge = this.knowledge?.memoryBytes() ?? 0;
+    return { space, afr, knowledge, total: space + afr + knowledge };
+  }
+
   findExperience(): { found: number; reached: number; searched: number; unconfirmed: number; determined: number } {
     return { found: this.foodsFound, reached: this.reachedCount, searched: this.searchedCount, unconfirmed: this.unconfirmedCount, determined: this.determinedCount };
   }
@@ -550,13 +588,11 @@ export class AfrBrain extends AfBrain {
     // 視野の方向でも面に遮られて足元が見えなかった区画は「確認できなかった」で、存在しない証拠にはしない (§14.2)
     if (p.floor) {
       const f = p.floor;
-      const cols = Math.ceil(sb.width / f.cellSize);
       const foodCells = new Set<number>();
       for (const o of p.visible) if (o.kind === 'food') for (const j of sb.cellsWithin(o.pos, sb.cellSize)) foodCells.add(j);
       for (let k = 0; k < f.cells.length; k++) {
-        const c = f.cells[k] % cols;
-        const r = Math.floor(f.cells[k] / cols);
-        const i = sb.cellOf({ x: -sb.width / 2 + (c + 0.5) * f.cellSize, z: -sb.depth / 2 + (r + 0.5) * f.cellSize });
+        // (dev.20) 見た地面の位置 (区画の中心の座標) から自分の格子の区画を求める
+        const i = sb.cellOf({ x: f.xs[k], z: f.zs[k] });
         if (i < 0 || this.searched[i]) continue;
         if (f.visible[k]) {
           if (foodCells.has(i)) continue;
@@ -830,8 +866,12 @@ export class AfrBrain extends AfBrain {
     const sb = this.space;
     const surf = sb.evidence('surface', j, time) * (sb.surfaceHeight[j] > this.profile.body.stepHeight ? 1 : 0.3);
     o =
-      Math.max(surf * TRAVERSAL.surfaceWeight, sb.evidence('contact', j, time) * TRAVERSAL.contactWeight, sb.evidence('stall', j, time) * TRAVERSAL.stallWeight) >=
-      TRAVERSAL.blocked;
+      Math.max(
+        surf * TRAVERSAL.surfaceWeight,
+        sb.evidence('contact', j, time) * TRAVERSAL.contactWeight,
+        // (dev.20) 進めなかった経験は、障害物の位置を表さないので使わない (stallModel 'tried')
+        sb.stallAsObstacle ? sb.evidence('stall', j, time) * TRAVERSAL.stallWeight : 0,
+      ) >= TRAVERSAL.blocked;
     memo.set(j, o);
     return o;
   }
@@ -1160,7 +1200,8 @@ export class AfrBrain extends AfBrain {
             continue;
           }
           // 接触・進めなかった証拠だけがある区画は、高さが分からない遮りとして扱い、その先は数えない
-          if (sb.evidence('contact', i, t) > 0.05 || sb.evidence('stall', i, t) > 0.05) break;
+          // (dev.20) 進めなかった経験は高さの分からない面の証拠ではないので、視線を遮るとしない (stallModel 'tried')
+          if (sb.evidence('contact', i, t) > 0.05 || (sb.stallAsObstacle && sb.evidence('stall', i, t) > 0.05)) break;
           const known = this.determined[i] || sb.evidence('ray', i, t) >= 0.05 || sb.evidence('floor', i, t) > 0.05 || sb.evidence('passed', i, t) > 0.05;
           if (!known) {
             if (und && seen) v.frontier.add(i);

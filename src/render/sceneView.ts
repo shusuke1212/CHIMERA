@@ -25,8 +25,11 @@ export interface Layers {
  * surface: 面の証拠がある区画の推定の高さ (無ければ 0)。lowSurface: 目の高さより低い (見通せる) 面か
  */
 export interface SpaceSnapshot {
+  /** 表示する範囲の列・行の数と、記憶の格子の中での始まりの列・行 (dev.20。施設の格子では 0) */
   cols: number;
   rows: number;
+  c0: number;
+  r0: number;
   cellSize: number;
   ox: number;
   oz: number;

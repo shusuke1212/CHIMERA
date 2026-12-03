@@ -56,6 +56,11 @@ export class SpatialKnowledge {
     this.count = new Uint16Array(n);
   }
 
+  /** (dev.20) 使っているメモリ (バイト。観察用) */
+  memoryBytes(): number {
+    return this.lastSeen.byteLength + this.certainty.byteLength + this.count.byteLength;
+  }
+
   cellCenter(i: number): Vec2 {
     const c = i % this.cols;
     const r = Math.floor(i / this.cols);
