@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, createSimulation, runExperiment, toCSV, type Experiment
 import { AFR, AFR_STAGES, AfrBrain, setAfrStage } from '../src/mind/afrBrain';
 import { assessCell, bodyCapabilities } from '../src/mind/traversal';
 import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
+import { wrapAngle } from '../src/core/math';
 
 const P1 = PHYSIOLOGY_CONDITIONS.find((x) => x.id === 'P1')!;
 const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -162,7 +163,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
 describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
   const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
-    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel };
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel };
     Object.assign(AFR, patch);
     try {
       return f();
@@ -264,7 +265,8 @@ describe('(afr dev.17) the body sense: commanded vs actual speed is a perception
   });
 
   it('feels being held only from its own command and speed, keeps it only near the body, and never chooses a move the held percept rules out', () => {
-    const sim = run({ scenarioId: 'sight-detour', species: 'monkey' }, 1);
+    // (dev.21) 進めないと感じる場面のある試行 (dev.20 までは試行 1、dev.21 では試行 1 にその場面が無い)
+    const sim = run({ scenarioId: 'sight-detour', species: 'monkey' }, 5);
     const b = sim.agents[0].brain as AfrBrain;
     const r = b.profile.body.radius;
     let last: unknown = null;
@@ -402,8 +404,8 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
 describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adjustments', () => {
   const run = (cfg: Partial<ExperimentConfig>) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, 0).runToEnd().fingerprint;
 
-  it('the default is the newest stage (dev.20); dev.18 stays reproducible as the baseline', () => {
-    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel }).toEqual(AFR_STAGES.dev20);
+  it('the default is the newest stage (dev.21); dev.18 stays reproducible as the baseline', () => {
+    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel }).toEqual(AFR_STAGES.dev21);
   });
 
   it('setAfrStage("dev18") reproduces the dev.18 fingerprints (several facilities, species and physiology)', () => {
@@ -503,11 +505,87 @@ describe('(afr dev.20) spatial memory independent of the facility, and "could no
       const e = sb.extent()!;
       // 容量の外は記録できない (分からない) で、障害物の証拠は置かれない
       expect(sb.cellOf({ x: e.maxX + 1, z: (e.minZ + e.maxZ) / 2 })).toBe(-1);
-      // 移動の命令のまま動けない状態が続かず、試行の中で動き続ける
+      // 移動の命令のまま動けない状態が続かず、試行の中で動き続ける。
+      // (dev.21) 移動の予測が進む向きの視野だけになり、容量の小さい記憶では動く割合が下がる (dev.20 で 6%、dev.21 で 5%。KI-18)
       expect(maxZeroRun).toBeLessThan(2);
-      expect(moving / steps).toBeGreaterThan(0.05);
+      expect(moving / steps).toBeGreaterThan(0.02);
     } finally {
       AFR.memoryExtent = saved;
+    }
+  });
+});
+
+describe('(afr dev.21) the information prediction matches the actual gaze, observation and the time it takes', () => {
+  const sim = (cfg: Partial<ExperimentConfig>, trial = 0) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('setAfrStage("dev20") reproduces the dev.20 fingerprints', () => {
+    const prev = setAfrStage('dev20');
+    try {
+      expect(sim({ scenarioId: 'sight-detour', species: 'monkey' }).runToEnd().fingerprint).toBe('7dd2315d-3600');
+      expect(sim({ scenarioId: 'sight-detour', species: 'cat' }).runToEnd().fingerprint).toBe('1e8252d4-3600');
+      expect(sim({ scenarioId: 'empty-field', species: 'monkey' }).runToEnd().fingerprint).toBe('36dcb135-2695');
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
+  it('a move counts only what the forward field of view sees at each point (no head sweep is in its time); standing still keeps the sweep', () => {
+    const saved = AFR.keepViews;
+    AFR.keepViews = true;
+    try {
+      const s = sim({ scenarioId: 'sight-detour', species: 'monkey' }, 1);
+      const b = s.agents[0].brain as AfrBrain;
+      const fovHalf = (b.profile.senses.fovDeg * Math.PI) / 360;
+      let checked = 0;
+      let wide = 0;
+      let last: unknown = null;
+      for (let k = 0; k < 600 && !s.done; k++) {
+        s.step();
+        const d = b.lastAf;
+        if (!d || d === last) continue;
+        last = d;
+        for (const c of d.candidates) {
+          const v = c.afr?.views;
+          if (!v || !v.cells.length) continue;
+          if (c.kind === 'move') {
+            for (const i of v.cells) {
+              const q = b.space.cellCenter(i);
+              // 区画の中心と光線の点のずれ (区画の対角の半分) の分だけ角度に余裕を持たせる
+              const inView = v.points.some((pt) => {
+                const dist = Math.hypot(q.x - pt.x, q.z - pt.z);
+                const slack = Math.asin(Math.min(1, 0.36 / Math.max(dist, 1e-6)));
+                return Math.abs(wrapAngle(Math.atan2(q.z - pt.z, q.x - pt.x) - c.direction)) <= fovHalf + slack;
+              });
+              expect(inView).toBe(true);
+              checked++;
+            }
+          }
+          if (c.kind === 'stand') {
+            // 止まって見るは頭を振って見回す: 体の向きの視野の外の区画も数える
+            const p = b.lastPercept!;
+            for (const i of v.cells) {
+              const q = b.space.cellCenter(i);
+              if (Math.abs(wrapAngle(Math.atan2(q.z - p.pos.z, q.x - p.pos.x) - p.heading)) > fovHalf + 0.5) wide++;
+            }
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+      expect(wide).toBeGreaterThan(0);
+    } finally {
+      AFR.keepViews = saved;
+    }
+  });
+
+  it("the head's attention uses afr's own memory and prediction (dev.20 keeps the separate 1m spatial knowledge)", () => {
+    const a = sim({ scenarioId: 'empty-field', species: 'monkey' });
+    expect((a.agents[0].brain as AfrBrain).attention!.fieldSource).not.toBeNull();
+    const prev = setAfrStage('dev20');
+    try {
+      const b = sim({ scenarioId: 'empty-field', species: 'monkey' });
+      expect((b.agents[0].brain as AfrBrain).attention!.fieldSource).toBeNull();
+    } finally {
+      Object.assign(AFR, prev);
     }
   });
 });
