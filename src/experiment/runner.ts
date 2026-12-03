@@ -326,6 +326,8 @@ const AFR_COLUMNS = [
   // (v0.2.0-dev.16) 情報の予測と発見の見込みの方式、発見の経験 (識別できる条件で見た区画・確認できなかった区画・届いた数・届く見込み)
   'afr_info_model', 'afr_find_model', 'afr_searched', 'afr_unconfirmed', 'afr_reached', 'afr_reach_rate',
   'afr_body_sense', 'afr_held', 'afr_held_seen',
+  // (v0.2.0-dev.18) 移動の予測の方式 (body = 体の幅を考慮、v1 = dev.17)
+  'afr_reach_model',
 ];
 
 function afrCells(s: AfrSummary | undefined): string[] {
@@ -342,6 +344,7 @@ function afrCells(s: AfrSummary | undefined): string[] {
     n(s.meanT.move, 2), n(s.meanT.rest, 2),
     s.infoModel, s.findModel, String(s.searched), String(s.unconfirmed), String(s.reached), n(s.reachRate, 3),
     s.bodySense, String(s.held), String(s.heldSeen),
+    s.reachModel,
   ];
 }
 

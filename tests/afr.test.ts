@@ -151,7 +151,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
     const cols = csv[0].split(',');
     const row = csv[1].split(',');
     expect(row.length).toBe(cols.length);
-    expect(cols.at(-1)).toBe('afr_held_seen');
+    expect(cols.at(-1)).toBe('afr_reach_model');
     expect(row[cols.indexOf('afr_determined')]).not.toBe('');
     const af3 = toCSV(runExperiment({ ...DEFAULT_CONFIG, scenarioId: 'empty-field', mindModel: 'af3', trials: 1, physiology: { ...P1 } })).split('\n')[1].split(',');
     expect(af3[cols.indexOf('afr_determined')]).toBe('');
@@ -162,7 +162,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
 describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
   const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
-    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense };
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel };
     Object.assign(AFR, patch);
     try {
       return f();
@@ -172,7 +172,7 @@ describe('(afr dev.16) information prediction from sight lines and discovery exp
   };
 
   it('reproduces dev.15 exactly with infoModel / findModel = v1 (the pre-fix afr is kept for comparison)', () => {
-    withAfr({ infoModel: 'v1', findModel: 'v1', bodySense: 'v1' }, () => {
+    withAfr({ infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1' }, () => {
       expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('eb854fac-3600');
       expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('b060860e-2692');
       expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('23f13515-3600');
@@ -253,14 +253,15 @@ describe('(afr dev.17) the body sense: commanded vs actual speed is a perception
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
 
   it('reproduces dev.16 exactly with bodySense = v1 (the pre-fix afr is kept for comparison)', () => {
-    const saved = AFR.bodySense;
+    const saved = { bodySense: AFR.bodySense, reachModel: AFR.reachModel };
     AFR.bodySense = 'v1';
+    AFR.reachModel = 'v1';
     try {
       expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('24970d6c-3600');
       expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('92ad6d87-2834');
       expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('c9a5c581-3600');
     } finally {
-      AFR.bodySense = saved;
+      Object.assign(AFR, saved);
     }
   });
 
@@ -286,5 +287,117 @@ describe('(afr dev.17) the body sense: commanded vs actual speed is a perception
     }
     expect(b.afrSummary().held).toBeGreaterThan(0);
     expect(checked).toBeGreaterThan(0);
+  });
+});
+
+describe('(afr dev.18) move prediction considers the body width, using only perceived surfaces and the space belief', () => {
+  const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('reproduces dev.17 exactly with reachModel = v1 (the pre-fix afr is kept for comparison)', () => {
+    const saved = AFR.reachModel;
+    AFR.reachModel = 'v1';
+    try {
+      expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('d9365995-3600');
+      expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('92ad6d87-2834');
+      expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('4380c90a-3600');
+    } finally {
+      AFR.reachModel = saved;
+    }
+  });
+
+  /** 空の施設で、知覚の面の点だけを差し替えた状況を作る (時刻は記憶の証拠が残らない遠い時刻) */
+  const situation = (points: { x: number; z: number }[], time: number) => {
+    const sim = run({ scenarioId: 'empty-field', species: 'monkey' }, 0);
+    sim.step();
+    const b = sim.agents[0].brain as AfrBrain;
+    const p = b.lastPercept!;
+    const pos = { x: 0, z: 0 };
+    const rays = points.map((q) => ({ bearing: Math.atan2(q.z, q.x), distance: Math.hypot(q.x, q.z), height: 1.5 }));
+    b.lastPercept = { ...p, time, pos, heading: 0, surfaces: { range: 12, rays } };
+    return { b, pos, r: b.profile.body.radius };
+  };
+
+  it('limits the reach by a perceived surface inside the body width, with the same geometry as the body reflex', () => {
+    const { b, pos, r } = situation([{ x: 2, z: 0.3 }], 1e6);
+    expect(b.bodyFree(0, pos, 1e6, 8)).toBeCloseTo(2 - Math.sqrt(r * r - 0.09), 6);
+    // 体の幅の外 (横に 0.5m) の面は、進む距離を制限しない (中心線の上だけを調べる dev.17 との違いは体の幅の中だけ)
+    const side = situation([{ x: 2, z: 0.5 }], 2e6);
+    expect(side.b.bodyFree(0, side.pos, 2e6, 8)).toBe(Infinity);
+  });
+
+  it('does not close a gap wider than the body because of the 0.5 m cells when the gap is in view', () => {
+    // 幅 0.8m の隙間の両端 (体の幅 0.7m より広い)。記憶にも隙間の両側の区画に面の証拠があるが、今見えている区画は視覚の点で判断する
+    const t = 3e6;
+    const { b, pos, r } = situation([{ x: 2, z: 0.4 }, { x: 2, z: -0.4 }], t);
+    expect(r * 2).toBeLessThan(0.8);
+    const sb = b.space;
+    for (const z of [0.25, -0.25]) {
+      const i = sb.cellOf({ x: 2.1, z });
+      (sb as unknown as { add(ch: string, i: number, t: number, g: number): void }).add('surface', i, t, 1);
+      sb.surfaceHeight[i] = 1.5;
+    }
+    // 光線が隙間の区画を通るように、中心線の上の光線を足す (当たらない光線)
+    b.lastPercept = { ...b.lastPercept!, surfaces: { range: 12, rays: [...b.lastPercept!.surfaces!.rays, { bearing: 0, distance: 12, height: null }] } };
+    expect(b.bodyFree(0, pos, t, 8)).toBe(Infinity);
+  });
+
+  it('keeps a gap wider than the body open from memory too, using the perceived points in each cell rather than the whole cell', () => {
+    const t = 5e6;
+    const { b, pos, r } = situation([], t);
+    const sb = b.space;
+    const raw = sb as unknown as { add(ch: string, i: number, t: number, g: number): void; extendBox(i: number, q: { x: number; z: number }): void };
+    // 幅 0.8m の隙間の両側の壁の端 (今は見えていない)。区画 (0.5m) の中で見た点は、隙間の端 (横に 0.4m) から外側だけ
+    for (const side of [1, -1]) {
+      const i = sb.cellOf({ x: 2.1, z: side * 0.45 });
+      raw.add('surface', i, t, 1);
+      sb.surfaceHeight[i] = 1.5;
+      for (const z of [0.4, 0.45, 0.5]) raw.extendBox(i, { x: 2.0, z: side * z });
+    }
+    expect(r * 2).toBeLessThan(0.8);
+    expect(b.bodyFree(0, pos, t, 8)).toBe(Infinity);
+    // 体の幅に入る位置で見た点があれば、その点で制限される
+    const j = sb.cellOf({ x: 3.1, z: 0.1 });
+    raw.add('surface', j, t, 1);
+    sb.surfaceHeight[j] = 1.5;
+    raw.extendBox(j, { x: 3.0, z: 0.2 });
+    // (同じ時刻の調べ方は、その時刻の記憶を使い回すので、記憶を変えた後は次の時刻で調べる)
+    expect(b.bodyFree(0, pos, t + 0.01, 8)).toBeCloseTo(3.0 - Math.sqrt(r * r - 0.04), 6);
+  });
+
+  it('estimates a remembered obstacle with no perceived point position at the cell centre', () => {
+    const t = 4e6;
+    const { b, pos, r } = situation([], t);
+    const sb = b.space;
+    const i = sb.cellOf({ x: 2.1, z: 0.1 });
+    (sb as unknown as { add(ch: string, i: number, t: number, g: number): void }).add('surface', i, t, 1);
+    sb.surfaceHeight[i] = 1.5;
+    const c = sb.cellCenter(i);
+    expect(b.bodyFree(0, pos, t, 8)).toBeCloseTo(c.x - Math.sqrt(r * r - c.z * c.z), 6);
+  });
+
+  it('never predicts a longer reach than the centreline probe (dev.17) for its move candidates', () => {
+    const sim = run({ scenarioId: 'gap-room', species: 'monkey' }, 1);
+    const b = sim.agents[0].brain as AfrBrain;
+    const probe = (b as unknown as { probe(a: number, f: { x: number; z: number }, t: number, m: 'walk' | 'run'): { knownFree: number } }).probe.bind(b);
+    let last: unknown = null;
+    let checked = 0;
+    let narrower = 0;
+    while (!sim.done && sim.time < 60) {
+      sim.step();
+      if (b.lastAf === last) continue;
+      last = b.lastAf;
+      const p = b.lastPercept!;
+      for (const c of b.lastAf!.candidates) {
+        if (c.kind !== 'move') continue;
+        AFR.reachModel = 'v1';
+        const centre = probe(c.direction, p.pos, p.time, c.speedLevel === 'run' ? 'run' : 'walk').knownFree;
+        AFR.reachModel = 'body';
+        expect(c.knownFree).toBeLessThanOrEqual(centre + 1e-9);
+        if (c.knownFree < centre - 1e-9) narrower++;
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(narrower).toBeGreaterThan(0);
   });
 });
