@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, createSimulation, runExperiment, toCSV, type ExperimentConfig } from '../src/experiment/runner';
-import { AFR, AfrBrain } from '../src/mind/afrBrain';
+import { AFR, AFR_STAGES, AfrBrain, setAfrStage } from '../src/mind/afrBrain';
 import { assessCell } from '../src/mind/traversal';
 import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
 
@@ -399,5 +399,35 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
     }
     expect(checked).toBeGreaterThan(0);
     expect(narrower).toBeGreaterThan(0);
+  });
+});
+
+describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adjustments', () => {
+  const run = (cfg: Partial<ExperimentConfig>) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, 0).runToEnd().fingerprint;
+
+  it('the default stage is dev.18 until a later stage is approved', () => {
+    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel }).toEqual(AFR_STAGES.dev18);
+  });
+
+  it('setAfrStage("dev18") reproduces the dev.18 fingerprints (several facilities, species and physiology)', () => {
+    const prev = setAfrStage('dev18');
+    try {
+      expect(run({ scenarioId: 'sight-detour', species: 'monkey' })).toBe('76e4a00c-3600');
+      expect(run({ scenarioId: 'sight-detour', species: 'cat' })).toBe('806205cb-3600');
+      expect(run({ scenarioId: 'empty-field', species: 'monkey' })).toBe('484bcb96-2673');
+      expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } })).toBe('805a1728-3600');
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
+  it('setAfrStage("dev17") reproduces dev.17 and restores the previous values', () => {
+    const prev = setAfrStage('dev17');
+    try {
+      expect(run({ scenarioId: 'sight-detour', species: 'monkey' })).toBe('d9365995-3600');
+    } finally {
+      Object.assign(AFR, prev);
+    }
+    expect(AFR.reachModel).toBe('body');
   });
 });

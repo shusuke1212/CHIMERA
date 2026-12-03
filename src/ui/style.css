@@ -76,3 +76,8 @@ table.eval td:first-child { white-space: nowrap; }
 table.eval th { white-space: nowrap; font-size: 11px; }
 .scroll-x { overflow-x: auto; max-width: 100%; }
 table.eval td, table.eval th { font-size: 11px; padding: 2px; }
+/* (dev.19) 処理負荷の計測 (?perf=1 のときだけ) */
+.perf { position: absolute; left: 10px; bottom: 10px; z-index: 5; max-width: calc(100% - 20px); background: #0f1216e6; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 11px; color: #d8dee6; }
+.perf-title { font-weight: bold; margin-bottom: 2px; }
+.perf pre { margin: 0 0 4px; font-size: 11px; white-space: pre; overflow-x: auto; }
+.perf button { font-size: 11px; margin-right: 4px; }
