@@ -158,6 +158,24 @@ function drawHistory(c: HTMLCanvasElement, h: DriveSample[]): void {
   });
 }
 
+/**
+ * (dev.20) 空間の推定を表示する範囲 (記憶の区画の列・行)。施設の格子 (既存のモデル) は全体。
+ * 自分の記憶の容量の格子 (afr) は、証拠のある範囲に余白 (2 区画) を付け、8 区画単位に広げた範囲 (描き直しのたびに大きさが変わらないように)
+ */
+function spaceWindow(sb: { anchor: 'world' | 'self'; cols: number; rows: number; touchedBounds: { c0: number; c1: number; r0: number; r1: number } }) {
+  if (sb.anchor === 'world') return { c0: 0, r0: 0, cols: sb.cols, rows: sb.rows };
+  const b = sb.touchedBounds;
+  if (!Number.isFinite(b.c0)) return { c0: Math.floor(sb.cols / 2), r0: Math.floor(sb.rows / 2), cols: 1, rows: 1 };
+  const span = (lo: number, hi: number, max: number) => {
+    const a = Math.max(0, lo - 2);
+    const len = Math.min(max - a, Math.ceil((hi + 3 - a) / 8) * 8);
+    return [a, len] as const;
+  };
+  const [c0, cols] = span(b.c0, b.c1, sb.cols);
+  const [r0, rows] = span(b.r0, b.r1, sb.rows);
+  return { c0, r0, cols, rows };
+}
+
 function saveFile(name: string, body: string, type: string): void {
   const blob = new Blob([body], { type });
   const link = document.createElement('a');
@@ -875,6 +893,17 @@ export class LabApp {
     const s = b.afrSummary();
     add('予測の補正 (同じ試行の中だけ)', `分かる量 移動 ×${f(s.cellRatio.move)} / 止まって見る ×${f(s.cellRatio.stand)}、歩く距離 ×${f(s.distRatio.walk)}、エネルギーの消費 ×${f(s.energyScale)}`);
     add('変わりやすさの推定', `構造 ${s.volatility.structure.toExponential(1)}/秒 (変化 ${s.structureChanges}) / 食べ物 ${s.volatility.food.toExponential(1)}/秒 (消失 ${s.foodGone})`);
+    {
+      // (dev.20) 空間の記憶の容量と使っているメモリ (個体ごと)
+      const mem = b.memoryBytes();
+      const ext = b.space.extent();
+      const tb = b.space.touchedBounds;
+      const known = Number.isFinite(tb.c0) ? `${((tb.c1 - tb.c0 + 1) * b.space.cellSize).toFixed(0)}×${((tb.r1 - tb.r0 + 1) * b.space.cellSize).toFixed(0)}m` : '—';
+      add(
+        '空間の記憶',
+        `${b.space.anchor === 'self' ? `容量 ${b.space.width}m 四方 (最初の位置が中心)` : '施設の大きさの格子 (dev.18 まで)'}${ext ? '' : ' (未配置)'}・証拠のある範囲 ${known}・メモリ ${(mem.total / 1048576).toFixed(2)}MB (信念 ${(mem.space / 1048576).toFixed(2)} / afr ${(mem.afr / 1048576).toFixed(2)} / 注意 ${(mem.knowledge / 1048576).toFixed(2)})`,
+      );
+    }
     const fx = b.findExperience();
     const area = b.space.cellSize * b.space.cellSize;
     add(
@@ -1371,30 +1400,35 @@ export class LabApp {
     this.spaceAt = real;
     this.spaceSimAt = t;
     const cap = bodyCapabilities(a.profile, 'walk');
-    const n = sb.size;
-    const cls = new Uint8Array(n);
+    // (dev.20) 表示する範囲: 施設の格子 (既存のモデル) は全体、自分の記憶の容量の格子 (afr) は証拠のある範囲 + 余白だけ (容量の全体を回らない)
+    const w = spaceWindow(sb);
+    const n = w.cols * w.rows;
+    const at = (k: number) => (w.r0 + Math.floor(k / w.cols)) * sb.cols + w.c0 + (k % w.cols);
+    const cls = new Uint8Array(n).fill(PASSABILITIES.indexOf('unknown'));
     const surface = new Float32Array(n);
     const low = new Uint8Array(n);
     const assess: CellAssessment[] = new Array(n);
     // 近くに証拠の無い区画は評価を省いて「判断できない」にする (評価の結果は同じ)
-    const near = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
+    const near = new Uint8Array(sb.size);
+    for (let k = 0; k < n; k++) {
+      const i = at(k);
       if (!sb.touched(i)) continue;
       for (const j of sb.cellsWithin(sb.cellCenter(i), cap.radius + 0.4 + sb.cellSize)) near[j] = 1;
     }
     const none: CellAssessment = { passability: 'unknown', cost: 3, confidence: 1, obstacle: 0, free: 0, near: 0, reasons: [] };
-    for (let i = 0; i < n; i++) {
+    for (let k = 0; k < n; k++) {
+      const i = at(k);
       const r = near[i] ? assessCell(sb, i, t, cap) : none;
-      assess[i] = r;
-      cls[i] = PASSABILITIES.indexOf(r.passability);
+      assess[k] = r;
+      cls[k] = PASSABILITIES.indexOf(r.passability);
       if (sb.evidence('surface', i, t) > 0.3) {
-        surface[i] = sb.surfaceHeight[i];
-        low[i] = sb.surfaceHeight[i] < cap.eyeHeight ? 1 : 0;
+        surface[k] = sb.surfaceHeight[i];
+        low[k] = sb.surfaceHeight[i] < cap.eyeHeight ? 1 : 0;
       }
     }
-    const o = sb.cellCenter(0);
+    const o = sb.cellCenter(at(0));
     this.spaceAssess = assess;
-    this.spaceSnap = { cols: sb.cols, rows: sb.rows, cellSize: sb.cellSize, ox: o.x - sb.cellSize / 2, oz: o.z - sb.cellSize / 2, cls, surface, lowSurface: low };
+    this.spaceSnap = { cols: w.cols, rows: w.rows, c0: w.c0, r0: w.r0, cellSize: sb.cellSize, ox: o.x - sb.cellSize / 2, oz: o.z - sb.cellSize / 2, cls, surface, lowSurface: low };
   }
 
   /** (C2a) 空間の推定: マップ・区分ごとの数・足元と正面・選んだ区画の根拠 */
@@ -1419,9 +1453,13 @@ export class LabApp {
       canvas.title = 'タップ・クリックで区画の推定の根拠を表示';
       canvas.addEventListener('click', (e) => {
         const r = canvas!.getBoundingClientRect();
-        const c = Math.floor(((e.clientX - r.left) / r.width) * snap.cols);
-        const row = Math.floor(((e.clientY - r.top) / r.height) * snap.rows);
-        this.selectedCell = c >= 0 && row >= 0 && c < snap.cols && row < snap.rows ? row * snap.cols + c : -1;
+        // 今の表示の範囲で読む (afr は表示の範囲が知っている範囲とともに広がる)
+        const cur = this.spaceSnap;
+        const sbNow = spaceOf(this.sim.agents[0]);
+        if (!cur || !sbNow) return;
+        const c = Math.floor(((e.clientX - r.left) / r.width) * cur.cols);
+        const row = Math.floor(((e.clientY - r.top) / r.height) * cur.rows);
+        this.selectedCell = c >= 0 && row >= 0 && c < cur.cols && row < cur.rows ? (cur.r0 + row) * sbNow.cols + cur.c0 + c : -1;
         this.renderSpace(this.sim.agents[0]);
         this.renderTruth(this.sim.agents[0]);
       });
@@ -1458,13 +1496,20 @@ export class LabApp {
       if (snap.surface[i] > 0) put(x, y, snap.lowSurface[i] ? [255, 216, 79] : [200, 240, 255]);
     }
     ctx.putImageData(img, 0, 0);
-    const self = sb.cellOf(a.body.pos);
+    // 記憶の区画の番号 → 表示の範囲の中の位置 (範囲の外は null)
+    const inSnap = (i: number) => {
+      const c = (i % sb.cols) - snap.c0;
+      const r = Math.floor(i / sb.cols) - snap.r0;
+      return i >= 0 && c >= 0 && r >= 0 && c < snap.cols && r < snap.rows ? { x: c * 2, y: r * 2 } : null;
+    };
+    const self = inSnap(sb.cellOf(a.body.pos));
     ctx.fillStyle = '#ffffff';
-    if (self >= 0) ctx.fillRect((self % snap.cols) * 2, Math.floor(self / snap.cols) * 2, 2, 2);
-    if (this.selectedCell >= 0) {
+    if (self) ctx.fillRect(self.x, self.y, 2, 2);
+    const sel = inSnap(this.selectedCell);
+    if (sel) {
       ctx.strokeStyle = '#ff6bd6';
       ctx.lineWidth = 0.6;
-      ctx.strokeRect((this.selectedCell % snap.cols) * 2 - 0.5, Math.floor(this.selectedCell / snap.cols) * 2 - 0.5, 3, 3);
+      ctx.strokeRect(sel.x - 0.5, sel.y - 0.5, 3, 3);
     }
     // 区分ごとの数と、足元・正面
     const counts = Object.fromEntries(PASSABILITIES.map((p) => [p, 0])) as Record<string, number>;

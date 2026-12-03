@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, createSimulation, runExperiment, toCSV, type ExperimentConfig } from '../src/experiment/runner';
 import { AFR, AFR_STAGES, AfrBrain, setAfrStage } from '../src/mind/afrBrain';
-import { assessCell } from '../src/mind/traversal';
+import { assessCell, bodyCapabilities } from '../src/mind/traversal';
 import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
 
 const P1 = PHYSIOLOGY_CONDITIONS.find((x) => x.id === 'P1')!;
@@ -162,7 +162,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
 describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
   const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
-    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel };
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel };
     Object.assign(AFR, patch);
     try {
       return f();
@@ -172,7 +172,7 @@ describe('(afr dev.16) information prediction from sight lines and discovery exp
   };
 
   it('reproduces dev.15 exactly with infoModel / findModel = v1 (the pre-fix afr is kept for comparison)', () => {
-    withAfr({ infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1' }, () => {
+    withAfr({ ...AFR_STAGES.dev15 }, () => {
       expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('eb854fac-3600');
       expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('b060860e-2692');
       expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('23f13515-3600');
@@ -253,9 +253,7 @@ describe('(afr dev.17) the body sense: commanded vs actual speed is a perception
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
 
   it('reproduces dev.16 exactly with bodySense = v1 (the pre-fix afr is kept for comparison)', () => {
-    const saved = { bodySense: AFR.bodySense, reachModel: AFR.reachModel };
-    AFR.bodySense = 'v1';
-    AFR.reachModel = 'v1';
+    const saved = setAfrStage('dev16');
     try {
       expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('24970d6c-3600');
       expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('92ad6d87-2834');
@@ -294,14 +292,13 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
 
   it('reproduces dev.17 exactly with reachModel = v1 (the pre-fix afr is kept for comparison)', () => {
-    const saved = AFR.reachModel;
-    AFR.reachModel = 'v1';
+    const saved = setAfrStage('dev17');
     try {
       expect(run({ scenarioId: 'sight-detour', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('d9365995-3600');
       expect(run({ scenarioId: 'empty-field', species: 'monkey' }, 0).runToEnd().fingerprint).toBe('92ad6d87-2834');
       expect(run({ scenarioId: 'open-field', species: 'cat', physiology: { ...P1 } }, 0).runToEnd().fingerprint).toBe('4380c90a-3600');
     } finally {
-      AFR.reachModel = saved;
+      Object.assign(AFR, saved);
     }
   });
 
@@ -405,8 +402,8 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
 describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adjustments', () => {
   const run = (cfg: Partial<ExperimentConfig>) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, 0).runToEnd().fingerprint;
 
-  it('the default stage is dev.18 until a later stage is approved', () => {
-    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel }).toEqual(AFR_STAGES.dev18);
+  it('the default is the newest stage (dev.20); dev.18 stays reproducible as the baseline', () => {
+    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel }).toEqual(AFR_STAGES.dev20);
   });
 
   it('setAfrStage("dev18") reproduces the dev.18 fingerprints (several facilities, species and physiology)', () => {
@@ -429,5 +426,88 @@ describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adj
       Object.assign(AFR, prev);
     }
     expect(AFR.reachModel).toBe('body');
+  });
+});
+
+describe('(afr dev.20) spatial memory independent of the facility, and "could not advance" is not an obstacle position', () => {
+  const sim = (cfg: Partial<ExperimentConfig>, trial = 0) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('places the memory grid at the first perceived position with its own capacity, not the facility size', () => {
+    const s = sim({ scenarioId: 'sight-detour', species: 'monkey' });
+    const b = s.agents[0].brain as AfrBrain;
+    expect(b.space.extent()).toBeNull(); // 知覚する前は格子の位置が決まっていない
+    s.step();
+    const e = b.space.extent()!;
+    const p = s.agents[0].body.pos;
+    expect(e.maxX - e.minX).toBe(AFR.memoryExtent);
+    expect(Math.abs((e.minX + e.maxX) / 2 - p.x)).toBeLessThanOrEqual(0.25);
+    expect(Math.abs((e.minZ + e.maxZ) / 2 - p.z)).toBeLessThanOrEqual(0.25);
+  });
+
+  it('records the outer wall like any other surface (its evidence lies outside the facility and is no longer lost)', () => {
+    const s2 = sim({ scenarioId: 'empty-field', species: 'monkey' }, 1);
+    while (!s2.done) s2.step();
+    const b = s2.agents[0].brain as AfrBrain;
+    const sb = b.space;
+    let outer = 0;
+    for (let i = 0; i < sb.size; i++) {
+      const c = sb.cellCenter(i);
+      if (Math.max(Math.abs(c.x), Math.abs(c.z)) > 15 && sb.evidence('surface', i, s2.time) > 0.3) outer++;
+    }
+    expect(outer).toBeGreaterThan(0);
+  });
+
+  it('a stall alone does not make a cell blocked: it is "tried but unknown", distinct from unexplored', () => {
+    const s = sim({ scenarioId: 'empty-field', species: 'monkey' });
+    s.step();
+    const b = s.agents[0].brain as AfrBrain;
+    const sb = b.space;
+    const raw = sb as unknown as { add(ch: string, i: number, t: number): void };
+    const i = sb.cellOf({ x: s.agents[0].body.pos.x + 3, z: s.agents[0].body.pos.z });
+    const t = 1e6;
+    raw.add('floor', i, t);
+    raw.add('floor', i, t);
+    expect(assessCell(sb, i, t, bodyCapabilities(b.profile, 'walk')).passability).toBe('passable');
+    // 1 回では判断は変わらない (dev.18 と同じ証拠の強さ)。繰り返し進めなかった
+    for (let k = 0; k < 4; k++) raw.add('stall', i, t);
+    const a = assessCell(sb, i, t, bodyCapabilities(b.profile, 'walk'));
+    expect(a.passability).toBe('unknown');
+    expect(a.obstacle).toBe(0);
+    expect(sb.evidence('stall', i, t)).toBeGreaterThan(0); // 経験は記憶に残る
+    // 比較基準 (dev.18) の信念では、同じ証拠で区画に障害物があるとみなす
+    sb.stallAsObstacle = true;
+    expect(assessCell(sb, i, t, bodyCapabilities(b.profile, 'walk')).obstacle).toBeGreaterThan(0);
+  });
+
+  it('the capacity edge is neither an obstacle nor a permanent stop (small capacity, larger facility)', () => {
+    const saved = AFR.memoryExtent;
+    AFR.memoryExtent = 6;
+    try {
+      const s = sim({ scenarioId: 'empty-field', species: 'monkey' }, 1);
+      const b = s.agents[0].brain as AfrBrain;
+      let zeroRun = 0;
+      let maxZeroRun = 0;
+      let moving = 0;
+      let steps = 0;
+      while (!s.done) {
+        s.step();
+        steps++;
+        const a = b.afAction;
+        const p = b.lastPercept!;
+        if (a && (a.kind === 'move' || a.kind === 'back') && Math.abs(p.speed ?? 0) < 0.05) zeroRun += p.dt;
+        else zeroRun = 0;
+        maxZeroRun = Math.max(maxZeroRun, zeroRun);
+        if (Math.abs(p.speed ?? 0) > 0.1) moving++;
+      }
+      const sb = b.space;
+      const e = sb.extent()!;
+      // 容量の外は記録できない (分からない) で、障害物の証拠は置かれない
+      expect(sb.cellOf({ x: e.maxX + 1, z: (e.minZ + e.maxZ) / 2 })).toBe(-1);
+      // 移動の命令のまま動けない状態が続かず、試行の中で動き続ける
+      expect(maxZeroRun).toBeLessThan(2);
+      expect(moving / steps).toBeGreaterThan(0.05);
+    } finally {
+      AFR.memoryExtent = saved;
+    }
   });
 });

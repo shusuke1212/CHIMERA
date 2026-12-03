@@ -103,6 +103,9 @@ export interface GroundView {
   distances: number[];
   /** 中心が見えたか。false は視野の方向だが手前の面に遮られた区画 */
   visible: boolean[];
+  /** (dev.20) 区画の中心の座標 (見た地面の位置。施設の格子を知らなくても使える) */
+  xs: number[];
+  zs: number[];
 }
 
 export interface OtherAgentView {
@@ -169,7 +172,7 @@ export function surfaceScan(self: SelfView, senses: SenseParams, world: World, r
 
 /** (B1) 視線の先の地面の区画 (乱数を使わない)。cellSize は空間の知識の区画の大きさ */
 export function groundView(self: SelfView, senses: SenseParams, world: World, cellSize = 1, maxRange = Infinity): GroundView {
-  const out: GroundView = { cellSize, cells: [], distances: [], visible: [] };
+  const out: GroundView = { cellSize, cells: [], distances: [], visible: [], xs: [], zs: [] };
   const R = Math.min(senses.visionRange, maxRange);
   const cosHalf = Math.cos(((senses.fovDeg / 2) * Math.PI) / 180);
   const gaze = self.gaze ?? self.heading;
@@ -195,6 +198,8 @@ export function groundView(self: SelfView, senses: SenseParams, world: World, ce
       out.cells.push(r * cols + c);
       out.distances.push(d);
       out.visible.push(world.visibleFrom(self.pos, senses.eyeHeight, p));
+      out.xs.push(p.x);
+      out.zs.push(p.z);
     }
   }
   return out;

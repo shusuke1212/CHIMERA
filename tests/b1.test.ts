@@ -142,7 +142,7 @@ describe('B1: spatial knowledge and attention (mind)', () => {
     const k = new SpatialKnowledge(10, 10, 10, 0.2);
     expect(k.uncertainty(0, 0)).toBe(1);
     const base = { dt: 0.05, pos: { x: 0, z: 0 }, heading: 0, energy01: 1, visible: [], smell: { intensity: 0, bearing: null }, blocked: false, stuck: false, arrived: false };
-    k.observe({ ...base, time: 0, ground: { cellSize: 1, cells: [0, 1, 2], distances: [1, 8, 3], visible: [true, true, false] } }, () => true);
+    k.observe({ ...base, time: 0, ground: { cellSize: 1, cells: [0, 1, 2], distances: [1, 8, 3], visible: [true, true, false], xs: [], zs: [] } }, () => true);
     expect(k.uncertainty(0, 0)).toBeCloseTo(0.05, 6);
     expect(k.uncertainty(1, 0)).toBeCloseTo(0.4, 6);
     expect(k.uncertainty(2, 0)).toBeCloseTo(1 - HIDDEN_CERTAINTY, 6);
@@ -156,7 +156,7 @@ describe('B1: spatial knowledge and attention (mind)', () => {
     const cells: number[] = [];
     for (let i = 0; i < k.cols * k.rows; i++) if (k.cellCenter(i).z > 0) cells.push(i);
     const base = { dt: 0.05, pos: { x: 0, z: 0 }, heading: 0, energy01: 1, visible: [], smell: { intensity: 0, bearing: null }, blocked: false, stuck: false, arrived: false };
-    k.observe({ ...base, time: 0, ground: { cellSize: 1, cells, distances: cells.map(() => 1), visible: cells.map(() => true) } }, () => true);
+    k.observe({ ...base, time: 0, ground: { cellSize: 1, cells, distances: cells.map(() => 1), visible: cells.map(() => true), xs: [], zs: [] } }, () => true);
     const att = new Attention({ fov: (160 * Math.PI) / 180, range: 12, headRange: (110 * Math.PI) / 180 }, k);
     const x = { time: 0, pos: { x: 0, z: 0 }, heading: 0, head: 0, curiosity: 1, hunger: 0, speed01: 0, foodCues: [] };
     const best = att.evaluate(x).reduce((a, b) => (b.total > a.total ? b : a));

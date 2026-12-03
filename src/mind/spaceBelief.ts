@@ -42,8 +42,20 @@ export const TALL = 99;
 export class SpaceBelief {
   readonly cols: number;
   readonly rows: number;
-  private readonly ox: number;
-  private readonly oz: number;
+  private ox: number;
+  private oz: number;
+  /**
+   * (dev.20) 格子の位置が決まったか。'world' は作ったときに施設の中心に置く (既存のモデル)。
+   * 'self' は最初に知覚したときの自分の位置を中心に置く (afr。施設の大きさ・位置を使わない。§17)。決まる前の区画は無い (-1)
+   */
+  private anchored: boolean;
+  /**
+   * (dev.20) 進めなかった証拠 (stall) を、区画の通過不能の根拠にするか。true は既存のモデル (区画に障害物があるとみなす)。
+   * false (afr) は、障害物の位置を表さない「動こうとしたが分からない」として、その区画を「確かに通れる」から外すだけにする
+   */
+  stallAsObstacle = true;
+  /** (dev.20) 証拠が付いた区画の範囲 [最小の列, 最大の列, 最小の行, 最大の行] (表示を知っている範囲に限るため) */
+  readonly touchedBounds = { c0: Infinity, c1: -Infinity, r0: Infinity, r1: -Infinity };
   private readonly ev: Record<SpaceChannel, Float32Array>;
   private readonly at: Record<SpaceChannel, Float64Array>;
   /** 面の高さの推定 (最後に見た高さ)。面の証拠が無ければ 0 */
@@ -72,11 +84,14 @@ export class SpaceBelief {
      * 読むたびに呼ぶので、経験で変わる値を返してよい。記録した証拠の強さ自体は消さない
      */
     private readonly tauOf?: (ch: SpaceChannel) => number,
+    /** (dev.20) 'world' = 施設の中心に置く (width・depth は施設の大きさ)、'self' = 最初の知覚の自分の位置を中心に置く (width・depth は記憶の容量) */
+    readonly anchor: 'world' | 'self' = 'world',
   ) {
     this.cols = Math.ceil(width / cellSize);
     this.rows = Math.ceil(depth / cellSize);
     this.ox = -width / 2;
     this.oz = -depth / 2;
+    this.anchored = anchor === 'world';
     const n = this.cols * this.rows;
     this.ev = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Float32Array(n)])) as Record<SpaceChannel, Float32Array>;
     this.at = Object.fromEntries(SPACE_CHANNELS.map((c) => [c, new Float64Array(n).fill(-Infinity)])) as Record<SpaceChannel, Float64Array>;
@@ -112,7 +127,21 @@ export class SpaceBelief {
     return this.cols * this.rows;
   }
 
+  /** (dev.20) 記憶に使っているメモリ (バイト。区画ごとの配列の合計) */
+  memoryBytes(): number {
+    let b = this.surfaceHeight.byteLength + this.obstacleBox.byteLength;
+    for (const ch of SPACE_CHANNELS) b += this.ev[ch].byteLength + this.at[ch].byteLength + this.hits[ch].byteLength;
+    return b;
+  }
+
+  /** (dev.20) 格子の範囲 (容量の端。表示・観察用。判断には使わない) */
+  extent(): { minX: number; maxX: number; minZ: number; maxZ: number } | null {
+    if (!this.anchored) return null;
+    return { minX: this.ox, maxX: this.ox + this.cols * this.cellSize, minZ: this.oz, maxZ: this.oz + this.rows * this.cellSize };
+  }
+
   cellOf(p: Vec2): number {
+    if (!this.anchored) return -1;
     const c = Math.floor((p.x - this.ox) / this.cellSize);
     const r = Math.floor((p.z - this.oz) / this.cellSize);
     if (c < 0 || r < 0 || c >= this.cols || r >= this.rows) return -1;
@@ -162,7 +191,16 @@ export class SpaceBelief {
   private add(ch: SpaceChannel, i: number, time: number, gain = GAIN[ch]): void {
     if (i < 0) return;
     this.listener?.(ch, i, time);
-    if (!this.touched(i)) this.touchedCount++;
+    if (!this.touched(i)) {
+      this.touchedCount++;
+      const c = i % this.cols;
+      const r = Math.floor(i / this.cols);
+      const tb = this.touchedBounds;
+      if (c < tb.c0) tb.c0 = c;
+      if (c > tb.c1) tb.c1 = c;
+      if (r < tb.r0) tb.r0 = r;
+      if (r > tb.r1) tb.r1 = r;
+    }
     const cur = this.evidence(ch, i, time);
     this.ev[ch][i] = 1 - (1 - cur) * (1 - gain);
     this.at[ch][i] = time;
@@ -179,6 +217,12 @@ export class SpaceBelief {
   /** 知覚と自分の運動 (固有感覚) から更新する */
   observe(p: Percept): void {
     const t = p.time;
+    if (!this.anchored) {
+      // (dev.20) 最初の知覚の自分の位置を中心に置く (区画の境目は座標の 0.5m 刻みにそろえる)
+      this.ox = Math.round((p.pos.x - this.width / 2) / this.cellSize) * this.cellSize;
+      this.oz = Math.round((p.pos.z - this.depth / 2) / this.cellSize) * this.cellSize;
+      this.anchored = true;
+    }
     // 面と視線: 光線が当たった位置に「面がある」、手前の区間に「視線が通った」。
     // 「視線が通った」は通過可能性の評価に使わない (表示・観察用) ので、負荷を抑えるため 0.2 秒ごとに記録する
     const markRays = Math.round(p.time / p.dt) % 4 === 0;
@@ -206,13 +250,11 @@ export class SpaceBelief {
     }
     // 足元が見えた区画
     if (p.floor) {
+      // (dev.20) 区画の中心の座標で受け取る (施設の格子の番号を自分の格子に読み替えない)
       const f = p.floor;
-      const cols = Math.ceil(this.width / f.cellSize);
       for (let k = 0; k < f.cells.length; k++) {
         if (!f.visible[k]) continue;
-        const c = f.cells[k] % cols;
-        const r = Math.floor(f.cells[k] / cols);
-        this.add('floor', this.cellOf({ x: this.ox + (c + 0.5) * f.cellSize, z: this.oz + (r + 0.5) * f.cellSize }), t);
+        this.add('floor', this.cellOf({ x: f.xs[k], z: f.zs[k] }), t);
       }
     }
     // 身体が通った: 体が占めている区画 (体の中心から半径以内の区画の中心)

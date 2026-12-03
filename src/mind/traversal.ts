@@ -106,13 +106,15 @@ export function assessCell(sb: SpaceBelief, i: number, time: number, cap: BodyCa
         obstacle,
         surf * TRAVERSAL.surfaceWeight,
         sb.evidence('contact', j, time) * TRAVERSAL.contactWeight,
-        sb.evidence('stall', j, time) * TRAVERSAL.stallWeight,
+        sb.stallAsObstacle ? sb.evidence('stall', j, time) * TRAVERSAL.stallWeight : 0,
       );
     } else {
       near = Math.max(near, surf * TRAVERSAL.surfaceWeight, sb.evidence('contact', j, time) * TRAVERSAL.contactWeight * 0.5);
     }
   }
-  const free = Math.max(sb.evidence('passed', i, time), sb.evidence('floor', i, time) * TRAVERSAL.floorWeight);
+  let free = Math.max(sb.evidence('passed', i, time), sb.evidence('floor', i, time) * TRAVERSAL.floorWeight);
+  // (dev.20) 進めなかった証拠を障害物にしない信念では、動こうとして進めなかった区画を「確かに通れる」から外す (位置の分からない経験として残す)
+  if (!sb.stallAsObstacle) free *= 1 - sb.evidence('stall', i, time);
   let passability: Passability;
   let confidence: number;
   if (obstacle >= TRAVERSAL.blocked) {
