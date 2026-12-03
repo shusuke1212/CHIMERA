@@ -390,6 +390,34 @@ try {
   check('(AF-3) 比較対象のランダムウォークに切り替えて動く', rw.mindModel === 'random' && rw.time > 0);
   await page.getByLabel('生理条件 (研究用。P0 = 現行)').selectOption('P0');
 
+  // (dev.19) 処理負荷の計測は ?perf=1 のときだけ表示され、通常の画面には出ない
+  check('(dev.19) 通常の画面に処理負荷の計測が表示されない', (await page.locator('[data-testid="perf"]').count()) === 0);
+  {
+    const pp = await browser.newPage({ viewport: { width: 1400, height: 900 }, acceptDownloads: true });
+    pp.on('pageerror', (e) => errors.push(`perf: ${e.message}`));
+    pp.on('console', (m) => m.type() === 'error' && errors.push(`perf: ${m.text()}`));
+    pp.on('request', (r) => {
+      const u = r.url();
+      if (!/^(data|blob):/.test(u) && !u.startsWith(origin + '/')) external.push(u);
+    });
+    await pp.goto(url + (url.includes('?') ? '&' : '?') + 'perf=1');
+    await pp.waitForFunction(() => 'chimera' in window, null, { timeout: 20000 });
+    await pp.getByLabel('知能').selectOption('afr');
+    await click(pp, '10×');
+    await click(pp, '▶ 開始');
+    await pp.waitForTimeout(3000);
+    const shown = await pp.locator('[data-testid="perf"]').innerText();
+    check('(dev.19) ?perf=1 で処理負荷の計測が表示され、再生の速さごとに集計される', shown.includes('処理負荷の計測') && shown.includes('10×'), shown.split('\n').slice(0, 3).join(' / '));
+    const [dl] = await Promise.all([pp.waitForEvent('download'), pp.getByTestId('perf-save').click()]);
+    const body = JSON.parse(readFileSync((await dl.path())!, 'utf8')) as { kind: string; rows: { speed: string; simMsPerStep: number; achievedSpeed: number }[]; meta: Record<string, string> };
+    const r10 = body.rows.find((r) => r.speed === '10×');
+    check('(dev.19) 計測結果を JSON ファイルとして保存でき、版・知能・速さごとの値が入る', body.kind === 'chimera-perf' && body.meta.mind === 'afr' && !!body.meta.version && !!r10 && r10.simMsPerStep > 0, r10 ? `10×: ${r10.simMsPerStep} ms/歩・実際の速さ ${r10.achievedSpeed}` : 'なし');
+    await pp.getByTestId('perf-copy').click();
+    await pp.waitForTimeout(200);
+    check('(dev.19) 計測結果をコピーできる', /コピーしました/.test(await pp.getByTestId('perf-copy').innerText()));
+    await pp.close();
+  }
+
   if (mode !== 'dev') {
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '');
     check('外部通信を禁止する CSP が設定されている', /default-src 'none'/.test(csp) && /script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp));

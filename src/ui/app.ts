@@ -28,6 +28,7 @@ import { SPACE_CHANNEL_LABELS, TALL } from '../mind/spaceBelief';
 import { MOTION_MODE_LABELS, PASSABILITIES, PASSABILITY_LABELS, assessCell, bodyCapabilities, surfaceMeaning, type CellAssessment } from '../mind/traversal';
 import { GOAL_KIND_LABELS, GOAL_OUTCOME_LABELS, GOAL_OUTCOMES, GoalBrain } from '../mind/goalBrain';
 import { FIXATION_BIN_LABELS } from '../sim/gaze';
+import { PerfMonitor, perfRequested } from './perf';
 import { END_REASON_LABELS, END_REASONS, MOVING_SPEED } from '../sim/observer';
 import { APPROACH_LABELS, APPROACH_OUTCOMES } from '../sim/relations';
 import { OPTION_IDS, OPTION_LABELS, type OptionId } from '../mind/options';
@@ -214,6 +215,8 @@ export class LabApp {
   private lastPanel = 0;
   private busy = false;
   private lastLoggedEvents = -1;
+  /** (dev.19) 処理負荷の計測。URL に ?perf=1 があるときだけ作る (通常は null で、計測の処理も動かない) */
+  private perf: PerfMonitor | null = null;
   private ui!: Record<
     'purpose' | 'status' | 'perceived' | 'drives' | 'decision' | 'truth' | 'map' | 'mapTitle' | 'mapLegend' | 'space' | 'episodes' | 'results' | 'compare' | 'log' | 'info' | 'overlay',
     HTMLElement
@@ -224,6 +227,14 @@ export class LabApp {
     private readonly panel: HTMLElement,
   ) {
     this.view = new SceneView(viewport);
+    if (perfRequested(location.search)) {
+      const perf = new PerfMonitor(viewport, { version: BUILD_INFO.version, commit: shortCommit(BUILD_INFO.commit), channel: CHANNEL });
+      perf.setContext(() => ({ mind: this.cfg.mindModel ?? 'v0.1', scenario: this.cfg.scenarioId, species: this.cfg.species, trial: String(this.trial) }));
+      // 表示用の空間の推定 (パネルの更新の中) の時間も分けて測る
+      const snap = this.updateSpaceSnapshot.bind(this);
+      this.updateSpaceSnapshot = (a: Agent) => perf.timeSnapshot(() => snap(a));
+      this.perf = perf;
+    }
     this.buildPanel();
     this.resetTrial();
     requestAnimationFrame((t) => this.frame(t));
@@ -255,6 +266,7 @@ export class LabApp {
   /** 同じ初期条件 (施設・シード・試行番号) で t=0 に戻す */
   private resetTrial(): void {
     this.sim = createSimulation(this.cfg, this.trial, this.minds);
+    this.perf?.attach(this.sim);
     this.view.build(this.sim);
     this.spaceSnap = null;
     this.spaceAssess = [];
@@ -329,11 +341,16 @@ export class LabApp {
   // ---------- ループ ----------
 
   private frame(now: number): void {
-    const realDt = Math.min(0.1, (now - this.lastFrame) / 1000);
+    const interval = now - this.lastFrame;
+    const realDt = Math.min(0.1, interval / 1000);
     this.lastFrame = now;
-    if (this.state === 'running' && !this.busy) {
+    // (dev.19) ?perf=1 のときだけ時刻を取る (通常は performance.now を呼ばない)
+    const perf = this.perf;
+    const t0 = perf ? performance.now() : 0;
+    const running = this.state === 'running' && !this.busy;
+    let steps = 0;
+    if (running) {
       this.acc += realDt * this.speed;
-      let steps = 0;
       while (this.acc >= 0.05 && steps < 1000) {
         this.sim.step();
         this.acc -= 0.05;
@@ -344,12 +361,16 @@ export class LabApp {
         }
       }
     }
+    const t1 = perf ? performance.now() : 0;
     this.view.sync(this.sim, this.layers, this.state === 'running' ? realDt * this.speed : 0);
+    const t2 = perf ? performance.now() : 0;
     this.view.setSpace(this.spaceSnap, this.layers.space);
+    const t3 = perf ? performance.now() : 0;
     if (now - this.lastPanel > PANEL_REFRESH_MS) {
       this.lastPanel = now;
       if (this.state === 'running') this.refreshPanel();
     }
+    if (perf) perf.frame({ interval, speed: this.speed, running, steps, sim: t1 - t0, render: t2 - t1, space: t3 - t2, panel: performance.now() - t3 });
     requestAnimationFrame((t) => this.frame(t));
   }
 

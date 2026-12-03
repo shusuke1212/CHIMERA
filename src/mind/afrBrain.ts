@@ -104,6 +104,24 @@ export const AFR = {
   reachModel: 'body' as 'body' | 'v1',
 };
 
+/**
+ * (dev.19) afr の段階ごとの設定 (比較基準の固定)。修正のたびに新しい段階を足し、以前の段階はここで再現できる状態を保つ。
+ * 'dev18' = dev.18 時点の既定 (段階 1 で比較基準として固定。指紋は tests/afr.test.ts で検査)
+ */
+export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18';
+export const AFR_STAGES: Record<AfrStage, Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel'>> = {
+  dev15: { infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1' },
+  dev16: { infoModel: 'sightline', findModel: 'searched', bodySense: 'v1', reachModel: 'v1' },
+  dev17: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'v1' },
+  dev18: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body' },
+};
+/** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
+export function setAfrStage(stage: AfrStage): Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel'> {
+  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel };
+  Object.assign(AFR, AFR_STAGES[stage]);
+  return prev;
+}
+
 /** (dev.18) 体の幅の予測で今の知覚の面の点を使う範囲 (m)。移動の予測の最大の距離 (AF.probeMax) に体の半径の分の余裕 */
 const AFR_PROBE_RANGE = 9;
 

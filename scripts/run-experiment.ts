@@ -7,6 +7,7 @@
  *   npm run experiment -- --mind v0.2              (v0.2 の知能。既定は v0.1)
  *   npm run experiment -- --mind r0 --ablate site  (研究用モデル + 比較条件。spatial,sighting,site,persistence)
  *   npm run experiment -- --mind b1 --ablate head  (B1 で頭を正面に固定した比較条件)
+ *   npm run experiment -- --mind afr --afr-stage dev18 (アフォーダンス系 af3・afr・random。afr は段階の設定を選べる。既定は現行)
  *   npm run experiment -- --mind c1 --ablate goal  (C1 で目的の保持を外した比較条件 = B1。motorfail: 運動の失敗を評価に入れない)
  * 結果は results/ に JSON と CSV で保存される。
  */
@@ -25,6 +26,7 @@ import {
 } from '../src/experiment/runner';
 import { SCENARIOS } from '../src/experiment/scenarios';
 import { PHYSIOLOGY_CONDITIONS } from '../src/species/profiles';
+import { AFR_STAGES, setAfrStage, type AfrStage } from '../src/mind/afrBrain';
 
 const argv = process.argv.slice(2);
 const arg = (name: string): string | undefined => {
@@ -51,9 +53,16 @@ if (arg('physiology')) {
 }
 if (arg('mind')) {
   const m = arg('mind')!;
-  const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1', c1: 'c1', c2a: 'c2a', c2b1: 'c2b1', 'c2b-1': 'c2b1' };
+  const known: Record<string, MindModel> = { 'v0.1': 'v0.1', 'v0.2': 'drives', drives: 'drives', r0: 'r0', r1: 'r1', b1: 'b1', c1: 'c1', c2a: 'c2a', c2b1: 'c2b1', 'c2b-1': 'c2b1', af3: 'af3', afr: 'afr', random: 'random' };
   if (!known[m]) throw new Error(`--mind must be one of ${Object.keys(known).join(', ')}`);
   cfg.mindModel = known[m];
+}
+// (dev.19) afr の段階の設定: --afr-stage dev15|dev16|dev17|dev18 (比較・検証用。条件ファイルには保存されない)
+if (arg('afr-stage')) {
+  const st = arg('afr-stage') as AfrStage;
+  if (!AFR_STAGES[st]) throw new Error(`--afr-stage must be one of ${Object.keys(AFR_STAGES).join(', ')}`);
+  setAfrStage(st);
+  console.log(`afr stage: ${st}`);
 }
 // 研究用モデルの比較条件: --ablate spatial,sighting,site,persistence,head,goal,motorfail (研究用モデルのみ。head は B1・C1、goal・motorfail は C1 のみ)
 if (arg('ablate')) {
