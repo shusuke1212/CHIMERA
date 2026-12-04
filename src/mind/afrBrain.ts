@@ -143,8 +143,10 @@ export const AFR = {
    *   その区画に入るかを調べ、入ってくる側の区画に面の証拠がある (またはその区画自身が、面が続いているかもしれない中身の分からない区画である)
    *   ときだけ、面がこの区画に続いて視線を遮るかもしれないとして識別できないとする (既定)。反対側・横から見るときは、面が続いていても
    *   その面か足元が見えるので、通常の視線の見積もりで判断する (KI-20)
+   * 'entry' = (dev.24、§24.3) 'sightline' のうち、視線が見る位置の区画 (自分のいる区画) から入るときも、その区画に面の証拠があれば
+   *   識別できないとする (既定)。'sightline' は自分の区画を調べず、壁に体を寄せたとき、自分の区画の中の面の向こうの区画を識別できると予測し続けた
    */
-  behindSurface: 'sightline' as 'sightline' | 'continued' | 'v1',
+  behindSurface: 'entry' as 'entry' | 'sightline' | 'continued' | 'v1',
   /**
    * (dev.24、§24.1) 見つけた食べ物に届く見込み (reachRate) の経験の数え方 (KI-24)。
    * 'attempted' = 目指した (選んだ行動の食べる見込みの対象にした) 食べ物の結果だけを数える (既定)。
@@ -187,8 +189,8 @@ export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
   dev22: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'continued', ...V1 },
   /** (dev.23、§21) 面の側から入る視線だけで面の隣の区画を識別できないとし (KI-20)、面の位置を知覚した区画は体の幅で通れるかを判断する (KI-21) */
   dev23: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'sightline', ...V1 },
-  /** (dev.24、§24) 届く見込みを目指した食べ物の結果だけで数え (KI-24)、まだ見ていない食べ物のための情報の時間に行く時間を足す (KI-25) */
-  dev24: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'sightline', reachCount: 'attempted', instTime: 'travel' },
+  /** (dev.24、§24) 届く見込みを目指した食べ物の結果だけで数え (KI-24)、まだ見ていない食べ物のための情報の時間に行く時間を足す (KI-25)。KI-20 の判定で自分の区画も調べる */
+  dev24: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'entry', reachCount: 'attempted', instTime: 'travel' },
 };
 /** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
 export function setAfrStage(stage: AfrStage): AfrStageFlags {
@@ -1331,7 +1333,9 @@ export class AfrBrain extends AfBrain {
       for (let d = 0.05; d < L; d += 0.05) {
         const e = sb.cellOf({ x: c.x + ux * d, z: c.z + uz * d });
         if (e === i) continue;
-        if (e < 0 || e === self) return false;
+        if (e < 0) return false;
+        // (dev.24、'entry') 自分のいる区画から入る視線も、その区画に面の証拠があれば遮られうる ('sightline' は自分の区画を調べない)
+        if (e === self) return AFR.behindSurface === 'entry' && sb.evidence('surface', e, t) > 0.05;
         return sb.evidence('surface', e, t) > 0.05 || maybeContinued(e);
       }
       return false;
@@ -1382,7 +1386,7 @@ export class AfrBrain extends AfBrain {
           // この区画は識別できるとは予測せず (死角)、面がこの区画を出る所まで続くとみなして、その先の視線を見積もる
           let hn = AFR.behindSurface !== 'v1' && !surf && !this.determined[i] && !contentSeen(i) ? surfaceNextTo(i) : -1;
           // (dev.23) 視線が面の側から入るときだけ (KI-20)
-          if (hn >= 0 && AFR.behindSurface === 'sightline' && !enteredFromSurface(pos, i, self)) hn = -1;
+          if (hn >= 0 && (AFR.behindSurface === 'sightline' || AFR.behindSurface === 'entry') && !enteredFromSurface(pos, i, self)) hn = -1;
           if (hn >= 0) {
             if (hn >= E) break;
             if (und && dc <= AFR.floorRange) v.shadow.add(i);

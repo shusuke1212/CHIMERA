@@ -1091,12 +1091,12 @@ function setVariant(v: string): void {
   } else if (v === 'ki21') {
     setAfrStage('dev22');
     AFR.reachModel = 'located';
-  } else if (v === 'ki24') {
+  } else if (v === 'entry' || v === 'ki24' || v === 'ki25' || v === 'entry+ki24' || v === 'entry+ki25') {
+    // (dev.24) dev.23 に、自分の区画の面の判定 (entry)・KI-24・KI-25 を 1 つずつ足す
     setAfrStage('dev23');
-    AFR.reachCount = 'attempted';
-  } else if (v === 'ki25') {
-    setAfrStage('dev23');
-    AFR.instTime = 'travel';
+    if (v.includes('entry')) AFR.behindSurface = 'entry';
+    if (v.includes('ki24')) AFR.reachCount = 'attempted';
+    if (v.includes('ki25')) AFR.instTime = 'travel';
   } else setAfrStage(v as AfrStage);
 }
 // (dev.24) AFR_VARIANT=dev23|ki24|ki25|dev24 などで、全体の設定を変えて各モードを動かす

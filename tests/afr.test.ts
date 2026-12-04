@@ -867,6 +867,32 @@ describe('(afr dev.24) reach expectation from attempted foods only, and the time
     }
   });
 
+  it('(dev.24、entry) a surface in the own cell can block the sight line to the cell behind it: no endless turning against the low box (occluded-rooms, trial 1)', () => {
+    // dev.23 の判定に KI-24 だけを足すと、低い箱に体を寄せた位置で、自分の区画の面の向こうの区画を識別できると予測し続け、
+    // 向きを変えるを 118 回続けて選んだ。自分の区画も入る側として調べれば、予測と観察が一致し、繰り返さない
+    const prev = setAfrStage('dev23');
+    try {
+      AFR.reachCount = 'attempted';
+      AFR.behindSurface = 'entry';
+      const s = sim({ scenarioId: 'occluded-rooms', species: 'monkey' });
+      const b = s.agents[0].brain as AfrBrain;
+      let last: unknown = null;
+      let run = 0;
+      let maxRun = 0;
+      while (!s.done) {
+        s.step();
+        const d = b.lastAf;
+        if (!d || d === last) continue;
+        last = d;
+        run = d.chosen.kind === 'turn' ? run + 1 : 0;
+        maxRun = Math.max(maxRun, run);
+      }
+      expect(maxRun).toBeLessThanOrEqual(5);
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
   it('(KI-24) finding a food does not lower the reach expectation; only attempts that ended unable to go on count as not reached', () => {
     const s = sim({ scenarioId: 'open-field', species: 'monkey' });
     const b = s.agents[0].brain as AfrBrain;
