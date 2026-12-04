@@ -1164,3 +1164,134 @@ if (mode === 'dev23') {
     }
   Object.assign(AFR, saved);
 }
+
+// 段階 5 (検証のみ): 見つけた食べ物に「届いた」「目指したが届かなかった」「目指さなかった」を分けて数え、
+// 経験から求める届く見込み (reachRate) の分母との関係を見る (docs/DESIGN_AFR.md §22)
+if (mode === 'stage5') {
+  // 施設の食べ物は食べると別の位置に同じ id で再び現れる。個体は食べた食べ物を忘れるので、再び見えたものは新しく見つけた食べ物として数える。
+  // ここでも「見つけてから、食べるか試行が終わるまで」を 1 つの食べ物として数える
+  const species = (process.env.SPECIES ?? 'monkey') as 'monkey';
+  console.log('| 施設 | 生理 | 試行 | 見つけた | 届いた (食べた) | 目指したが届かなかった | 目指さなかった | 試行の終わりの届く見込み | 届く見込み (目指した食べ物だけで数えた場合) | 見つけた時点の空腹の平均 |');
+  console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const ph of ['P0', 'P1']) {
+    for (let k = 1; k <= N; k++) {
+      const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr', physiology: phys(ph) }, k);
+      const b = sim.agents[0].brain as AfrBrain;
+      const priv = b as unknown as { foods: Map<string, unknown> };
+      const open = new Map<string, { targeted: boolean }>();
+      let found = 0;
+      let reached = 0;
+      let missed = 0;
+      let never = 0;
+      const hungerAtFind: number[] = [];
+      while (!sim.done) {
+        sim.step();
+        for (const id of priv.foods.keys()) if (!open.has(id)) { open.set(id, { targeted: false }); found++; hungerAtFind.push(b.needs().energy); }
+        const e = b.lastAf?.chosen.afr?.eat;
+        if (e && open.has(e.id)) open.get(e.id)!.targeted = true;
+        for (const [id, o] of open) if (!priv.foods.has(id)) { reached++; void o; open.delete(id); }
+      }
+      for (const o of open.values()) if (o.targeted) missed++; else never++;
+      const x = b.findExperience();
+      const att = reached + missed;
+      console.log(`| ${scenarioId} | ${ph} | ${k} | ${x.found} (${found}) | ${x.reached} (${reached}) | ${missed} | ${never} | ${f(b.reachRate(), 2)} | ${f((AFR.reachPrior.reached + reached) / (AFR.reachPrior.found + att), 2)} | ${f(mean(hungerAtFind), 2)} |`);
+    }
+  }
+}
+
+// 段階 6 (検証のみ): 時間あたりの評価で、短い行動の所要時間の予測が実際より短く見積もられていないかを見る。
+// 最後まで続いた (completed) 行動について、予測の所要時間 T と実際の時間、予測の区画と実際に分かった区画を、移動の長さ・始めの向きのずれで分ける (docs/DESIGN_AFR.md §23)
+if (mode === 'stage6') {
+  const species = (process.env.SPECIES ?? 'monkey') as 'monkey';
+  type Row = { kind: string; L: number; dir: number; predT: number; realT: number; predC: number; realC: number; end: string };
+  const rows: Row[] = [];
+  for (let k = 1; k <= N; k++) {
+    const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' }, k);
+    const ag = sim.agents[0];
+    const b = ag.brain as AfrBrain;
+    const startDir = new Map<object, number>();
+    const done = new Set<object>();
+    while (!sim.done) {
+      sim.step();
+      for (const r of b.records) {
+        if (!startDir.has(r)) {
+          const cur = b.current as unknown as { direction?: number } | null;
+          const dir = r.kind === 'move' && cur?.direction !== undefined ? Math.abs(wrapAngle(cur.direction - ag.body.heading)) : 0;
+          startDir.set(r, dir);
+        }
+        if (r.end && r.real && !done.has(r)) {
+          done.add(r);
+          rows.push({ kind: r.kind, L: r.pred.L, dir: startDir.get(r)!, predT: r.pred.T, realT: r.real.T, predC: r.pred.cells, realC: r.real.cells, end: r.end ?? '' });
+        }
+      }
+    }
+  }
+  const sum = (xs: Row[], g: (r: Row) => number) => xs.reduce((a, r) => a + g(r), 0);
+  const line = (label: string, xs: Row[]) =>
+    console.log(`| ${scenarioId} | ${species} | ${label} | ${xs.length} | ${f(sum(xs, (r) => r.predT) / Math.max(1, xs.length), 2)} | ${f(sum(xs, (r) => r.realT) / Math.max(1, xs.length), 2)} | ${f(sum(xs, (r) => r.realT) / Math.max(1e-9, sum(xs, (r) => r.predT)), 2)} | ${f(sum(xs, (r) => r.realC) / Math.max(1e-9, sum(xs, (r) => r.predC)), 2)} |`);
+  console.log('| 施設 | 種 | 行動 (最後まで続いたもの) | 数 | 予測の時間 s | 実際の時間 s | 時間 実際 ÷ 予測 | 区画 実際 ÷ 予測 |');
+  console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |');
+  const comp = rows.filter((r) => r.end === 'completed');
+  const mv = comp.filter((r) => r.kind === 'move');
+  for (const [lo, hi] of [[0, 0.5], [0.5, 1], [1, 2], [2, 4], [4, Infinity]] as const) line(`移動 ${lo}〜${hi === Infinity ? '' : hi}m`, mv.filter((r) => r.L >= lo && r.L < hi));
+  for (const [lo, hi] of [[0, 30], [30, 90], [90, 181]] as const) line(`移動 始めの向きのずれ ${lo}〜${hi}°`, mv.filter((r) => (r.dir * 180) / Math.PI >= lo && (r.dir * 180) / Math.PI < hi));
+  for (const kd of ['stand', 'turn', 'rest', 'back']) line(kd, comp.filter((r) => r.kind === kd));
+  line('移動 (途中で終わったものを含む)', rows.filter((r) => r.kind === 'move'));
+}
+
+// 段階 6 (検証のみ): 「まだ見ていない食べ物のための情報 (inst)」の利益は、見つけた後に食べ物へ行く時間の後に得られるが、
+// 時間あたりの評価の分母は観察までの時間 T だけ。分母に行く時間 Ta を足した場合に、選ぶ候補 (最も価値の高い候補) がどれだけ変わるかを数える。
+// Ta は個体の経験 (見つけてから食べるまでの時間の平均) を観察者が測った値を使う (比較のための計算で、個体には渡さない)
+if (mode === 'stage6inst') {
+  const species = (process.env.SPECIES ?? 'monkey') as 'monkey';
+  let decisions = 0;
+  let instMain = 0;
+  let instShare = 0;
+  const changed = { 3: 0, 6: 0 } as Record<number, number>;
+  const shorter = { 3: 0, 6: 0 } as Record<number, number>;
+  const tFind: number[] = [];
+  const chosenT: number[] = [];
+  const altT = { 3: [] as number[], 6: [] as number[] } as Record<number, number[]>;
+  for (let k = 1; k <= N; k++) {
+    const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' }, k);
+    const b = sim.agents[0].brain as AfrBrain;
+    const priv = b as unknown as { lastDetail: Map<string, { T: number; total: number; gains: Record<string, number> }>; foods: Map<string, { firstSeen: number }> };
+    let last: unknown = null;
+    const seenAt = new Map<string, number>();
+    while (!sim.done) {
+      sim.step();
+      for (const [id, fb] of priv.foods) if (!seenAt.has(id)) seenAt.set(id, fb.firstSeen);
+      for (const id of [...seenAt.keys()]) if (!priv.foods.has(id)) { tFind.push(sim.time - seenAt.get(id)!); seenAt.delete(id); }
+      const d = b.lastAf;
+      if (!d || d === last) continue;
+      last = d;
+      const feas = d.candidates.filter((c) => c.feasibility > 0);
+      if (!feas.length) continue;
+      decisions++;
+      const ch = priv.lastDetail.get(d.chosen.key)!;
+      const pos = Object.values(ch.gains).reduce((a, x) => a + Math.max(0, x), 0);
+      if (pos > 0) instShare += Math.max(0, ch.gains.inst) / pos;
+      if (b.records.at(-1)?.reason === 'inst') instMain++;
+      const best0 = feas.reduce((a, c) => (c.value > a.value ? c : a));
+      chosenT.push(priv.lastDetail.get(best0.key)!.T);
+      for (const Ta of [3, 6]) {
+        let best = best0;
+        let bv = -Infinity;
+        for (const c of feas) {
+          const x = priv.lastDetail.get(c.key)!;
+          const T = Math.max(x.T, 1e-3);
+          const v = (x.total - x.gains.inst) / T + x.gains.inst / (T + Ta);
+          if (v > bv) { bv = v; best = c; }
+        }
+        if (best.key !== best0.key) {
+          changed[Ta]++;
+          const t1 = priv.lastDetail.get(best.key)!.T;
+          if (t1 > priv.lastDetail.get(best0.key)!.T) shorter[Ta]++;
+          altT[Ta].push(t1);
+        } else altT[Ta].push(priv.lastDetail.get(best0.key)!.T);
+      }
+    }
+  }
+  const med = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
+  console.log(`| ${scenarioId} | ${species} | ${decisions} | ${f((100 * instMain) / decisions, 0)}% | ${f((100 * instShare) / decisions, 0)}% | ${f(mean(tFind), 1)} (${tFind.length}) | ${f((100 * changed[3]) / decisions, 0)}% (${changed[3] ? f((100 * shorter[3]) / changed[3], 0) : '—'}%) | ${f((100 * changed[6]) / decisions, 0)}% (${changed[6] ? f((100 * shorter[6]) / changed[6], 0) : '—'}%) | ${f(mean(chosenT), 2)} → ${f(mean(altT[3]), 2)} / ${f(mean(altT[6]), 2)} | ${f(med(chosenT), 2)} → ${f(med(altT[3]), 2)} / ${f(med(altT[6]), 2)} |`);
+}
