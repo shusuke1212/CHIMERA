@@ -430,7 +430,7 @@ describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adj
     } finally {
       Object.assign(AFR, prev);
     }
-    expect(AFR.reachModel).toBe('body');
+    expect(AFR.reachModel).toBe('located');
   });
 });
 
