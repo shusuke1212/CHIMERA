@@ -3,7 +3,7 @@ import type { Rng } from '../core/rng';
 import type { Vec2 } from '../core/types';
 import type { MotorCommand } from '../body/body';
 import type { SpeciesProfile } from '../species/profiles';
-import { AfBrain, stopDistance, type AfAction, type AfCandidate, type AfChangeReason, type AfKind, type SpeedLevel } from './afBrain';
+import { AF, AfBrain, stopDistance, type AfAction, type AfCandidate, type AfChangeReason, type AfKind, type SpeedLevel } from './afBrain';
 import type { BrainContext } from './brain';
 import type { DriveInput } from './drives';
 import type { QLearner } from './learner';
@@ -101,8 +101,11 @@ export const AFR = {
    * 'body' = 体の中心線の上の区画に加えて、体の幅 (半径) に入る障害物までの距離で制限する (既定)。障害物の位置は、今見えている面は
    *   視覚の点 (身体の反射と同じ光線) をそのまま使い、今見えていない区画は記憶 (空間の信念) の区画の中で知覚した点の範囲を使う。
    * 'v1' = dev.17 の方式 (体の中心線の上の区画だけを調べる)。修正前の再現・比較用
+   * 'located' = (dev.23、§21) 'body' のうち、中心線の区画の判定で、面の位置を知覚している区画 (区画の中で知覚した障害物の点の範囲がある区画) の
+   *   面の証拠を通過不能に数えない。その面は、知覚した点の位置と体の幅だけで判断する (区画 0.5m の粗さで、体より広い隙間を塞がない。KI-21)。
+   *   接触・進めなかった証拠・まだ分からない区画で止めることは変えない。面の位置を知覚していない区画の面の証拠は、従来どおり区画で判断する (既定)
    */
-  reachModel: 'body' as 'body' | 'v1',
+  reachModel: 'located' as 'located' | 'body' | 'v1',
   /**
    * (dev.20) 空間の記憶の格子をどこに置くか (§17.1)。
    * 'self' = 最初に知覚したときの自分の位置を中心に、記憶の容量 (memoryExtent 四方) の格子を置く (既定)。施設の大きさ・外周の位置を使わない。
@@ -136,15 +139,19 @@ export const AFR = {
    * 'continued' = 面がその区画まで続いているかもしれない (面の位置は区画の中で分からない) ので、識別できるとは予測しない (死角とする。既定)。
    *   知覚の光線は面の手前の側にしか当たらず、面が続く区画の足元は見えないので、識別できると予測すると同じ予測が繰り返される
    * 'v1' = dev.21 まで (そこまで視線が通れば、その区画自体は識別できるとみなす)
+   * 'sightline' = (dev.23、§21) 隣に面があることだけでは識別できないとしない。見る位置からその区画の足元 (中心) への視線が、どの隣の区画から
+   *   その区画に入るかを調べ、入ってくる側の区画に面の証拠がある (またはその区画自身が、面が続いているかもしれない中身の分からない区画である)
+   *   ときだけ、面がこの区画に続いて視線を遮るかもしれないとして識別できないとする (既定)。反対側・横から見るときは、面が続いていても
+   *   その面か足元が見えるので、通常の視線の見積もりで判断する (KI-20)
    */
-  behindSurface: 'continued' as 'continued' | 'v1',
+  behindSurface: 'sightline' as 'sightline' | 'continued' | 'v1',
 };
 
 /**
  * (dev.19) afr の段階ごとの設定 (比較基準の固定)。修正のたびに新しい段階を足し、以前の段階はここで再現できる状態を保つ。
  * 'dev18' = dev.18 時点の既定 (段階 1 で比較基準として固定。指紋は tests/afr.test.ts で検査)
  */
-export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21' | 'dev22';
+export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21' | 'dev22' | 'dev23';
 type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel' | 'gazeModel' | 'behindSurface'>;
 const OLD = { memoryModel: 'world', stallModel: 'obstacle', gazeModel: 'v1', behindSurface: 'v1' } as const;
 export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
@@ -158,6 +165,8 @@ export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
   dev21: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'aligned', behindSurface: 'v1' },
   /** 段階 3 の追加: 止まって見る・休む・向きを変えるの予測を、実際に起きる視線に合わせる */
   dev22: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'continued' },
+  /** (dev.23、§21) 面の側から入る視線だけで面の隣の区画を識別できないとし (KI-20)、面の位置を知覚した区画は体の幅で通れるかを判断する (KI-21) */
+  dev23: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'sightline' },
 };
 /** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
 export function setAfrStage(stage: AfrStage): AfrStageFlags {
@@ -866,11 +875,60 @@ export class AfrBrain extends AfBrain {
     mode: 'walk' | 'run',
     cache?: Map<number, CellAssessment>,
   ): { knownFree: number; blockedAt: number; near: number[] } {
-    const pr = super.probe(angle, from, time, mode, cache);
-    if (AFR.reachModel !== 'body') return pr;
+    const pr = AFR.reachModel === 'located' ? this.locatedProbe(angle, from, time, mode, cache) : super.probe(angle, from, time, mode, cache);
+    if (AFR.reachModel === 'v1') return pr;
     const w = this.bodyFree(angle, from, time, pr.knownFree);
     if (w >= pr.knownFree) return pr;
     return { ...pr, knownFree: w, blockedAt: Math.min(pr.blockedAt, w) };
+  }
+
+  /** (dev.23) 'located' の中心線の区画の評価の記録 (af3 と共通の評価の記録とは分ける) */
+  private locatedCache = new WeakMap<Map<number, CellAssessment>, Map<number, CellAssessment>>();
+
+  /**
+   * (dev.23) 中心線の調べ方 (`AfBrain.probe` と同じ手順)。ただし面の位置を知覚している区画の面の証拠は、通過不能に数えない (体の幅で別に判断する)
+   */
+  private locatedProbe(angle: number, from: Vec2, time: number, mode: 'walk' | 'run', cache?: Map<number, CellAssessment>): { knownFree: number; blockedAt: number; near: number[] } {
+    const sb = this.space;
+    const cap = this.caps[mode];
+    let own = cache ? this.locatedCache.get(cache) : undefined;
+    if (cache && !own) {
+      own = new Map();
+      this.locatedCache.set(cache, own);
+    }
+    const located = (j: number) => sb.obstacleRange(j) !== null;
+    const dx = Math.cos(angle);
+    const dz = Math.sin(angle);
+    let knownFree = -1;
+    let blockedAt = Infinity;
+    const near: number[] = [];
+    const self = sb.cellOf(from);
+    for (let d = AF.probeStep; d <= AF.probeMax + 1e-9; d += AF.probeStep) {
+      const i = sb.cellOf({ x: from.x + dx * d, z: from.z + dz * d });
+      if (i < 0) {
+        if (knownFree < 0) knownFree = d - AF.probeStep;
+        near.push(0);
+        continue;
+      }
+      if (i === self) {
+        near.push(0);
+        continue;
+      }
+      let a = own?.get(i);
+      if (!a) {
+        a = assessCell(sb, i, time, cap, located);
+        own?.set(i, a);
+      }
+      near.push(a.near);
+      if (a.passability === 'blocked') {
+        if (knownFree < 0) knownFree = d - AF.probeStep;
+        blockedAt = d - AF.probeStep;
+        break;
+      }
+      if (a.passability === 'unknown' && knownFree < 0) knownFree = d - AF.probeStep;
+    }
+    if (knownFree < 0) knownFree = AF.probeMax;
+    return { knownFree, blockedAt, near };
   }
 
   /** (dev.18) 今の知覚の面の点と、今見えている区画 (光線が通った・当たった区画)。同じ時刻・位置の調べ方で共有する */
@@ -1218,6 +1276,26 @@ export class AfrBrain extends AfBrain {
       nearSurface.set(i, h);
       return h;
     };
+    /** (dev.23) 面が続いているかもしれない、中身の分からない区画 (面の証拠も中身の証拠も無く、判断できておらず、隣に面がある) */
+    const maybeContinued = (j: number) => sb.evidence('surface', j, t) <= 0.05 && !this.determined[j] && !contentSeen(j) && surfaceNextTo(j) >= 0;
+    /**
+     * (dev.23) 見る位置からこの区画の足元 (中心) への視線が、この区画に入る直前に通る区画が、面の証拠のある区画か、面が続いているかもしれない区画か。
+     * そうなら、面がこの区画に続いて足元を遮るかもしれない。そうでなければ (反対側・横から見る)、面が続いていても、その面か足元が見える
+     */
+    const enteredFromSurface = (pos: Vec2, i: number, self: number): boolean => {
+      const c = sb.cellCenter(i);
+      const L = Math.hypot(c.x - pos.x, c.z - pos.z);
+      if (L < 1e-9) return false;
+      const ux = (pos.x - c.x) / L;
+      const uz = (pos.z - c.z) / L;
+      for (let d = 0.05; d < L; d += 0.05) {
+        const e = sb.cellOf({ x: c.x + ux * d, z: c.z + uz * d });
+        if (e === i) continue;
+        if (e < 0 || e === self) return false;
+        return sb.evidence('surface', e, t) > 0.05 || maybeContinued(e);
+      }
+      return false;
+    };
     const view = (pos: Vec2, facing: number, outsideOf?: number, half = sweepHalf): View => {
       const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)},${half === sweepHalf ? '' : Math.round(half * 16)}`;
       let v = views.get(key);
@@ -1262,7 +1340,9 @@ export class AfrBrain extends AfBrain {
           // (dev.22) 面のある区画に隣り合う、中身の証拠 (足元・面・接触・通った) の無い区画: 面がこの区画まで続いているかもしれない
           // (面の位置と奥行きは区画の中で分からず、知覚の光線は面の手前の側にしか当たらない。目の高さの視線が通った証拠は、低い面が無いことを示さない)。
           // この区画は識別できるとは予測せず (死角)、面がこの区画を出る所まで続くとみなして、その先の視線を見積もる
-          const hn = AFR.behindSurface === 'continued' && !surf && !this.determined[i] && !contentSeen(i) ? surfaceNextTo(i) : -1;
+          let hn = AFR.behindSurface !== 'v1' && !surf && !this.determined[i] && !contentSeen(i) ? surfaceNextTo(i) : -1;
+          // (dev.23) 視線が面の側から入るときだけ (KI-20)
+          if (hn >= 0 && AFR.behindSurface === 'sightline' && !enteredFromSurface(pos, i, self)) hn = -1;
           if (hn >= 0) {
             if (hn >= E) break;
             if (und && dc <= AFR.floorRange) v.shadow.add(i);

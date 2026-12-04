@@ -19,8 +19,9 @@
  *   npx tsx scripts/afr-review.ts stage3 <施設> [試行数=5]      段階 3 の比較: dev18 / dev20 / dev21 (情報の予測と実際の視線・観察の整合)
  *   npx tsx scripts/afr-review.ts gaze <施設> [試行数=5]        行動の種類ごとの実際の視線 (dev20 / dev21)
  *   npx tsx scripts/afr-review.ts behind <施設> <種>              (dev.22 の確認) 面に隣り合う中身の分からない区画を識別できないとする条件が、視線の向きに関係なく除外する区画の量
+ *   npx tsx scripts/afr-review.ts dev23 <施設> [試行数=5]       (dev.23) dev22 / ki20 / ki21 / dev23 の修正ごとの比較 (選択・向きを変えるの連続・止まり・反射・接触・負荷)
  *   npx tsx scripts/afr-review.ts gap - -                       (段階 4) 狭い隙間: 予測した進める距離と実際に身体を動かした結果・矛盾の数
- * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)。AFR_REACH=v1|body で移動の予測の方式 (既定 body = dev.18)
+ * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)。AFR_REACH=v1|body|located で移動の予測の方式 (既定は AFR の既定)、AFR_BEHIND で面の隣の区画の予測の方式
  * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
  */
 import { DEFAULT_CONFIG, createSimulation, runExperiment, type ExperimentConfig } from '../src/experiment/runner';
@@ -41,7 +42,8 @@ function setStage(st: Stage): void {
 }
 setStage((process.env.AFR_STAGE as Stage | undefined) ?? 'C');
 AFR.bodySense = (process.env.AFR_BODY as 'v1' | 'held' | undefined) ?? 'held';
-AFR.reachModel = (process.env.AFR_REACH as 'v1' | 'body' | undefined) ?? 'body';
+if (process.env.AFR_REACH) AFR.reachModel = process.env.AFR_REACH as 'v1' | 'body' | 'located';
+if (process.env.AFR_BEHIND) AFR.behindSurface = process.env.AFR_BEHIND as typeof AFR.behindSurface;
 const N = Number(nArg ?? (mode === 'sensitivity' ? 3 : 5));
 const phys = (id: string) => ({ ...PHYSIOLOGY_CONDITIONS.find((x) => x.id === id)! });
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
@@ -865,10 +867,13 @@ if (mode === 'gap') {
   const T = 0.4;
   const D = 2;
   const widths = (r: number) => [2.0, 1.2, 2 * r + 0.1, 2 * r + 0.02, 2 * r - 0.05, 0.5];
-  console.log('### 狭い隙間 (段階 4)。予測は afr dev.22 の既定。1 秒その場で見てから評価し、その後同じ向きへ歩かせる');
+  console.log(`### 狭い隙間 (段階 4)。予測は afr の reachModel = ${AFR.reachModel}。`);
+  console.log('1 秒その場で見てから評価し、その後同じ向きへ歩かせる');
   console.log('| 種 | 幅 m | 角度 | 隙間の中心 | 物理的に真っ直ぐ通れる | 見え方 | 証拠: 進む線の横 r 以内の点 (最小の横のずれ m) | 予測: 中心線の区画の評価で塞がる距離 m | 予測: 体の幅で触れる距離 m | 予測: 確かに進める距離 m (通過に要る距離) | 予測の判定 | 結果: 通れた / 触れた / 反射 | 矛盾 |');
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   const tally = { c1: 0, c1calc: 0, c2calc: 0, c2cautious: 0, n: 0 };
+  // 同じ身体・知覚条件・障害物との位置関係で、隙間の中心が区画の境界か区画の中かだけが違う 2 つの評価の判定
+  const byAlign = new Map<string, string[]>();
   for (const species of ['monkey', 'cat'] as const) {
     for (const deg of [0, 20, 40]) {
       const th = (deg * Math.PI) / 180;
@@ -977,6 +982,8 @@ if (mode === 'gap') {
             }
           }
           tally.n++;
+          const key = `${species}|${w}|${deg}|${label}`;
+          byAlign.set(key, [...(byAlign.get(key) ?? []), verdict]);
           console.log(
             `| ${species === 'monkey' ? 'サル' : 'ネコ'} | ${f(w, 2)} | ${deg}° | ${zc ? '区画の中' : '区画の境界'} | ${phys ? '○' : '×'} | ${label} | ${Number.isFinite(minLat) ? (minLat < r ? `あり (${f(minLat, 2)})` : `なし (${f(minLat, 2)})`) : 'なし'} | ${Number.isFinite(cellBlock) ? f(cellBlock, 2) : '—'} | ${Number.isFinite(bf) ? f(bf, 2) : '—'} | ${f(pr.knownFree, 2)} (${f(through, 2)}) | ${verdict} | ${passed ? '○' : '×'} / ${touched ? '○' : '×'} / ${reflex ? '○' : '×'} | ${c} |`,
           );
@@ -984,23 +991,25 @@ if (mode === 'gap') {
       }
     }
   }
+  const differ = [...byAlign].filter(([, v]) => v.length === 2 && v[0] !== v[1]);
+  console.log(`\n区画の境界の位置だけで判定が変わった組: ${differ.length} / ${byAlign.size}${differ.length ? ' (' + differ.map(([k, v]) => `${k}: 境界 ${v[0]} / 中 ${v[1]}`).join('、') + ')' : ''}`);
   console.log(`\n矛盾 1 (証拠なし): ${tally.c1} / 矛盾 1 (計算): ${tally.c1calc} / 矛盾 2 (計算): ${tally.c2calc} / 慎重な判断: ${tally.c2cautious} (評価 ${tally.n})`);
 }
 
 if (mode === 'behind') {
   // (dev.22 の確認) behindSurface 'continued' の条件 (面の証拠も中身の証拠も無く、判断できていない区画で、8 方向の隣に面の証拠がある) に当てはまる区画を、
   // 判断のたびに今の位置から数える。観察者が真の世界で、今の位置から足元が実際に見えるか・視線が隣の面の区画を通るかを調べる
-  console.log('| 施設 | 種 | 判断 | 6m 以内の判断できていない区画 / 判断 | 条件に当てはまる区画 / 判断 (割合) | うち視線が隣の面の区画を通らない | その中で実際に足元が見える | 視線が面の区画を通る中で実際に見える | 当てはまった区画 (延べでなく) | どこかの判断の位置から実際に見えた | 面の区画を通らずに見えた | 試行の終わりに判断できた |');
-  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  console.log('| 施設 | 種 | 判断 | 6m 以内の判断できていない区画 / 判断 | 条件に当てはまる区画 / 判断 (割合) | うち視線が隣の面の区画を通らない | その中で実際に足元が見える | 視線が面の区画を通る中で実際に見える | 当てはまった区画 (延べでなく) | どこかの判断の位置から実際に見えた | 面の区画を通らずに見えた | 試行の終わりに判断できた | (dev.23 の条件) 除外する区画 / 判断 | その中で実際に足元が見える | 除外された区画 (重複なし) のうち、除外された位置から実際に見えたことがある |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   const N = 5;
-  const tot = { dec: 0, und: 0, S: 0, Sopen: 0, Svis: 0, SopenVis: 0, SbetweenVis: 0, uniq: 0, uniqVisEver: 0, uniqOpenEver: 0, uniqDet: 0, uniqDetNoVisOpen: 0 };
+  const tot = { ent: 0, entVis: 0, uniqEnt: 0, uniqEntVisEver: 0, dec: 0, und: 0, S: 0, Sopen: 0, Svis: 0, SopenVis: 0, SbetweenVis: 0, uniq: 0, uniqVisEver: 0, uniqOpenEver: 0, uniqDet: 0, uniqDetNoVisOpen: 0 };
   for (let k = 1; k <= N; k++) {
     const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species: nArg as 'monkey', mindModel: 'afr' }, k);
     const b = sim.agents[0].brain as AfrBrain;
     const sb = b.space;
     const E = b.profile.senses.eyeHeight;
     let last: unknown = null;
-    const seen = new Map<number, { vis: boolean; open: boolean }>();
+    const seen = new Map<number, { vis: boolean; open: boolean; ent: boolean; entVis: boolean }>();
     while (!sim.done) {
       sim.step();
       if (b.lastAf === last) continue;
@@ -1034,8 +1043,30 @@ if (mode === 'behind') {
         const vis = sim.world.visibleFrom(pos, E, c, AFR.groundSightHeight);
         if (!between) { tot.Sopen++; if (vis) tot.SopenVis++; } else if (vis) tot.SbetweenVis++;
         if (vis) tot.Svis++;
-        const s = seen.get(i) ?? { vis: false, open: false };
-        s.vis ||= vis; s.open ||= !between && vis;
+      // (dev.23) 新しい条件: 足元への視線がこの区画に入る直前の区画が、面か、面が続いているかもしれない区画のときだけ除外する
+      const cont = (e: number) => {
+        if (ev('surface', e) || b.isDetermined(e) || ev('floor', e) || ev('contact', e) || ev('passed', e)) return false;
+        const ce = sb.cellCenter(e);
+        for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+          if (!dx && !dz) continue;
+          const q = sb.cellOf({ x: ce.x + dx * sb.cellSize, z: ce.z + dz * sb.cellSize });
+          if (q >= 0 && ev('surface', q)) return true;
+        }
+        return false;
+      };
+      let entered = false;
+      for (let d = 0.05; d < L; d += 0.05) {
+        const e = sb.cellOf({ x: c.x + ((pos.x - c.x) * d) / L, z: c.z + ((pos.z - c.z) * d) / L });
+        if (e === i) continue;
+        entered = e >= 0 && e !== sb.cellOf(pos) && (ev('surface', e) || cont(e));
+        break;
+      }
+      if (entered) {
+        tot.ent++;
+        if (vis) tot.entVis++;
+      }
+        const s = seen.get(i) ?? { vis: false, open: false, ent: false, entVis: false };
+        s.vis ||= vis; s.open ||= !between && vis; s.ent ||= entered; s.entVis ||= entered && vis;
         seen.set(i, s);
       }
     }
@@ -1043,9 +1074,93 @@ if (mode === 'behind') {
       tot.uniq++;
       if (s.vis) tot.uniqVisEver++;
       if (s.open) tot.uniqOpenEver++;
+    if (s.ent) tot.uniqEnt++;
+    if (s.entVis) tot.uniqEntVisEver++;
       if (b.isDetermined(i)) tot.uniqDet++;
     }
   }
   const pc = (a: number, b: number) => `${((100 * a) / Math.max(1, b)).toFixed(0)}%`;
-  console.log(`| ${scenarioId} | ${nArg} | ${tot.dec} | ${(tot.und / tot.dec).toFixed(1)} | ${(tot.S / tot.dec).toFixed(1)} (${pc(tot.S, tot.und)}) | ${pc(tot.Sopen, tot.S)} | ${pc(tot.SopenVis, tot.Sopen)} | ${pc(tot.SbetweenVis, tot.S - tot.Sopen)} | ${tot.uniq} | ${pc(tot.uniqVisEver, tot.uniq)} | ${pc(tot.uniqOpenEver, tot.uniq)} | ${pc(tot.uniqDet, tot.uniq)} |`);
+  console.log(`| ${scenarioId} | ${nArg} | ${tot.dec} | ${(tot.und / tot.dec).toFixed(1)} | ${(tot.S / tot.dec).toFixed(1)} (${pc(tot.S, tot.und)}) | ${pc(tot.Sopen, tot.S)} | ${pc(tot.SopenVis, tot.Sopen)} | ${pc(tot.SbetweenVis, tot.S - tot.Sopen)} | ${tot.uniq} | ${pc(tot.uniqVisEver, tot.uniq)} | ${pc(tot.uniqOpenEver, tot.uniq)} | ${pc(tot.uniqDet, tot.uniq)} | ${(tot.ent / tot.dec).toFixed(1)} (${pc(tot.ent, tot.und)}) | ${pc(tot.entVis, tot.ent)} | ${pc(tot.uniqEntVisEver, tot.uniqEnt)} |`);
+}
+
+/** (dev.23) 段階の名前に加えて、dev.22 に一方の修正だけを入れた条件 (修正ごとの影響を分ける) */
+function setVariant(v: string): void {
+  if (v === 'ki20') {
+    setAfrStage('dev22');
+    AFR.behindSurface = 'sightline';
+  } else if (v === 'ki21') {
+    setAfrStage('dev22');
+    AFR.reachModel = 'located';
+  } else setAfrStage(v as AfrStage);
+}
+
+if (mode === 'dev23') {
+  // (dev.23、§21) dev22 / ki20 (面の隣の区画の視線の判断だけ) / ki21 (面の位置と体の幅だけ) / dev23 (両方) を同じ施設・シード・初期条件で比べる。
+  // 接触・反射・速さは観察者の値 (身体の状態を読むだけ)
+  const variants = (process.env.AFR_VARIANTS ?? 'dev22,ki20,ki21,dev23').split(',');
+  const saved = setAfrStage('dev23');
+  console.log(`### ${scenarioId} dev.23 の修正ごとの比較 (${N} 試行、シード 1〜、P0)`);
+  console.log('| 種 | 条件 | 選んだ回数 (移動 / 止まって見る / 向きを変える / 休む、回/試行) | 向きを変えるの連続 (最長、回) | 移動の命令中に速さ 0 が 2 秒以上 (秒/試行) | 反射が速さを抑えた (移動の命令の時間の割合) | 接触の始まり (回/試行) | 予測の距離 → 実際 (移動、m) | 新しく見た区画 | 移動距離 m | 食べた数 | 生存時間 | ms/ステップ |');
+  console.log(`| ${Array(13).fill('---').join(' | ')} |`);
+  for (const species of ['monkey', 'cat'] as const)
+    for (const v of variants) {
+      setVariant(v);
+      const acc = { move: 0, stand: 0, turn: 0, rest: 0, runMax: 0, stop: 0, moveT: 0, reflexT: 0, contact: 0, pd: 0, rd: 0, nd: 0, cells: 0, dist: 0, ate: 0, surv: 0, ms: 0, steps: 0 };
+      for (let k = 1; k <= N; k++) {
+        const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' } as ExperimentConfig, k);
+        const ag = sim.agents[0];
+        const b = ag.brain as AfrBrain;
+        const seen = new WeakSet<object>();
+        const ended = new WeakSet<object>();
+        let run = 0;
+        let still = 0;
+        let touching = false;
+        const t0 = performance.now();
+        while (!sim.done) {
+          sim.step();
+          acc.steps++;
+          const p = b.lastPercept!;
+          const r = b.records.at(-1);
+          if (r && !seen.has(r)) {
+            seen.add(r);
+            const kind = r.kind === 'back' ? 'move' : (r.kind as 'move' | 'stand' | 'turn' | 'rest');
+            acc[kind]++;
+            run = r.kind === 'turn' ? run + 1 : 0;
+            acc.runMax = Math.max(acc.runMax, run);
+          }
+          for (const q of b.records.slice(-3)) {
+            if (!q.end || !q.real || ended.has(q) || q.kind !== 'move') continue;
+            ended.add(q);
+            acc.pd += q.pred.L ?? 0;
+            acc.rd += q.real.L ?? 0;
+            acc.nd++;
+          }
+          const moving = ag.body.cmd.kind === 'move' && (ag.body.cmd as { speed: number }).speed !== 0;
+          if (moving) {
+            acc.moveT += p.dt;
+            if (ag.body.reflexLimited) acc.reflexT += p.dt;
+          }
+          if (moving && Math.abs(ag.body.speed) < 0.05) still += p.dt;
+          else {
+            if (still >= 2) acc.stop += still;
+            still = 0;
+          }
+          const c = ag.body.contactAngle !== null;
+          if (c && !touching) acc.contact++;
+          touching = c;
+        }
+        if (still >= 2) acc.stop += still;
+        acc.ms += performance.now() - t0;
+        const a = sim.agents[0] as unknown as { survey: { summary(): { newCells: number } }; stats: { foodEaten: number } };
+        acc.cells += a.survey.summary().newCells;
+        acc.dist += ag.body.distance;
+        acc.ate += a.stats.foodEaten;
+        acc.surv += b.lastPercept!.time;
+      }
+      const per = (x: number) => f(x / N);
+      console.log(
+        `| ${species === 'monkey' ? 'サル' : 'ネコ'} | ${v} | ${per(acc.move)} / ${per(acc.stand)} / ${per(acc.turn)} / ${per(acc.rest)} | ${acc.runMax} | ${per(acc.stop)} | ${f((100 * acc.reflexT) / Math.max(1e-9, acc.moveT), 1)}% | ${per(acc.contact)} | ${f(acc.pd / Math.max(1, acc.nd), 2)} → ${f(acc.rd / Math.max(1, acc.nd), 2)} | ${per(acc.cells)} | ${per(acc.dist)} | ${per(acc.ate)} | ${f(acc.surv / N, 0)} | ${f(acc.ms / acc.steps, 2)} |`,
+      );
+    }
+  Object.assign(AFR, saved);
 }
