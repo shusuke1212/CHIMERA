@@ -408,6 +408,10 @@ try {
     await pp.waitForTimeout(3000);
     const shown = await pp.locator('[data-testid="perf"]').innerText();
     check('(dev.19) ?perf=1 で処理負荷の計測が表示され、再生の速さごとに集計される', shown.includes('処理負荷の計測') && shown.includes('10×'), shown.split('\n').slice(0, 3).join(' / '));
+    // (dev.22) 保存・コピーは一時停止してから押す。10× の再生中は 1 コマが遅い CI で 0.4〜0.5 秒かかり、
+    // Playwright のクリックは操作可能かの確認に何コマも待つため 30 秒を超えることがあった (人の 1 回のクリックは 1 コマで処理される)。
+    // 10× の集計は一時停止までの分で残る
+    await click(pp, '❚❚ 一時停止');
     const [dl] = await Promise.all([pp.waitForEvent('download'), pp.getByTestId('perf-save').click()]);
     const body = JSON.parse(readFileSync((await dl.path())!, 'utf8')) as { kind: string; rows: { speed: string; simMsPerStep: number; achievedSpeed: number }[]; meta: Record<string, string> };
     const r10 = body.rows.find((r) => r.speed === '10×');

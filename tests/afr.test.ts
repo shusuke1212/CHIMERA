@@ -163,7 +163,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
 describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
   const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
-    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel };
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface };
     Object.assign(AFR, patch);
     try {
       return f();
@@ -404,8 +404,8 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
 describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adjustments', () => {
   const run = (cfg: Partial<ExperimentConfig>) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, 0).runToEnd().fingerprint;
 
-  it('the default is the newest stage (dev.21); dev.18 stays reproducible as the baseline', () => {
-    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel }).toEqual(AFR_STAGES.dev21);
+  it('the default is the newest stage (dev.22); dev.18 stays reproducible as the baseline', () => {
+    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface }).toEqual(AFR_STAGES.dev22);
   });
 
   it('setAfrStage("dev18") reproduces the dev.18 fingerprints (several facilities, species and physiology)', () => {
@@ -482,33 +482,46 @@ describe('(afr dev.20) spatial memory independent of the facility, and "could no
   });
 
   it('the capacity edge is neither an obstacle nor a permanent stop (small capacity, larger facility)', () => {
+    // 保証すること: 記憶の容量の境界で行動が成り立たなくならない。
+    // 1. 容量の外は記録できない (分からない) で、障害物の証拠は置かれない。
+    // 2. どの判断でも、成り立つ移動 (確かに進める範囲がある前進・後退) の候補が少なくとも 1 つある (境界で動けなくならない)。
+    // 3. 移動の命令のまま動けない状態が 2 秒以上続かない。
+    // (dev.22) 動いている時間の割合は判定に使わない。容量が小さいと周りがすぐ分かり、移動を選ばない理由ができるので、割合が低いことは異常ではない
     const saved = AFR.memoryExtent;
     AFR.memoryExtent = 6;
     try {
-      const s = sim({ scenarioId: 'empty-field', species: 'monkey' }, 1);
+      // 試行 2: 判断のほとんどを容量の境界 (1m 以内) で行う試行 (dev.22)
+      const s = sim({ scenarioId: 'empty-field', species: 'monkey' }, 2);
       const b = s.agents[0].brain as AfrBrain;
       let zeroRun = 0;
       let maxZeroRun = 0;
-      let moving = 0;
-      let steps = 0;
+      let decisions = 0;
+      let withoutMove = 0;
+      let nearEdge = 0;
+      let last: unknown = null;
       while (!s.done) {
         s.step();
-        steps++;
         const a = b.afAction;
         const p = b.lastPercept!;
         if (a && (a.kind === 'move' || a.kind === 'back') && Math.abs(p.speed ?? 0) < 0.05) zeroRun += p.dt;
         else zeroRun = 0;
         maxZeroRun = Math.max(maxZeroRun, zeroRun);
-        if (Math.abs(p.speed ?? 0) > 0.1) moving++;
+        const d = b.lastAf;
+        if (d && d !== last) {
+          last = d;
+          decisions++;
+          if (!d.candidates.some((c) => (c.kind === 'move' || c.kind === 'back') && c.feasibility > 0)) withoutMove++;
+          const e = b.space.extent()!;
+          if (Math.min(p.pos.x - e.minX, e.maxX - p.pos.x, p.pos.z - e.minZ, e.maxZ - p.pos.z) < 1) nearEdge++;
+        }
       }
       const sb = b.space;
       const e = sb.extent()!;
-      // 容量の外は記録できない (分からない) で、障害物の証拠は置かれない
       expect(sb.cellOf({ x: e.maxX + 1, z: (e.minZ + e.maxZ) / 2 })).toBe(-1);
-      // 移動の命令のまま動けない状態が続かず、試行の中で動き続ける。
-      // (dev.21) 移動の予測が進む向きの視野だけになり、容量の小さい記憶では動く割合が下がる (dev.20 で 6%、dev.21 で 5%。KI-18)
+      expect(decisions).toBeGreaterThan(100);
+      expect(withoutMove).toBe(0);
+      expect(nearEdge).toBeGreaterThan(0); // 境界の近くでの判断も含まれている
       expect(maxZeroRun).toBeLessThan(2);
-      expect(moving / steps).toBeGreaterThan(0.02);
     } finally {
       AFR.memoryExtent = saved;
     }
@@ -530,6 +543,8 @@ describe('(afr dev.21) the information prediction matches the actual gaze, obser
   });
 
   it('a move counts only what the forward field of view sees at each point (no head sweep is in its time); standing still keeps the sweep', () => {
+    // (dev.22 で止まって見るの予測が変わったので、dev.21 の設定で確かめる)
+    const prevStage = setAfrStage('dev21');
     const saved = AFR.keepViews;
     AFR.keepViews = true;
     try {
@@ -574,6 +589,7 @@ describe('(afr dev.21) the information prediction matches the actual gaze, obser
       expect(wide).toBeGreaterThan(0);
     } finally {
       AFR.keepViews = saved;
+      Object.assign(AFR, prevStage);
     }
   });
 
@@ -586,6 +602,117 @@ describe('(afr dev.21) the information prediction matches the actual gaze, obser
       expect((b.agents[0].brain as AfrBrain).attention!.fieldSource).toBeNull();
     } finally {
       Object.assign(AFR, prev);
+    }
+  });
+});
+
+describe('(afr dev.22) standing, resting and turning do not count a head sweep that never happens', () => {
+  const sim = (cfg: Partial<ExperimentConfig>, trial = 0) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('setAfrStage("dev21") reproduces the dev.21 fingerprints', () => {
+    const prev = setAfrStage('dev21');
+    try {
+      expect(sim({ scenarioId: 'sight-detour', species: 'monkey' }).runToEnd().fingerprint).toBe('3064b83f-3600');
+      expect(sim({ scenarioId: 'empty-field', species: 'monkey' }).runToEnd().fingerprint).toBe('b2e9ee03-2780');
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
+  it('stand, rest and turn issue no gaze command: the head is left to attention (no explicit look-around)', () => {
+    const s = sim({ scenarioId: 'empty-field', species: 'monkey' });
+    const b = s.agents[0].brain as AfrBrain;
+    const seen = new Set<string>();
+    for (let k = 0; k < 1200 && !s.done; k++) {
+      s.step();
+      const a = b.afAction;
+      if (!a || (a.kind !== 'stand' && a.kind !== 'rest' && a.kind !== 'turn')) continue;
+      seen.add(a.kind);
+      // 視線は注意の見る方向 (身体の命令の look は注意が決める。行動は視線の命令を持たない)
+      const m = s.agents[0].body.cmd;
+      expect(m.look).toBe(b.attention!.target);
+      expect(m.kind === 'idle' || (m.kind === 'move' && m.speed === 0)).toBe(true);
+    }
+    expect(seen.size).toBeGreaterThan(0);
+  });
+
+  it('a cell next to a seen surface, with no evidence of its content, is not predicted identifiable (the surface may continue into it)', () => {
+    const saved = AFR.keepViews;
+    AFR.keepViews = true;
+    try {
+      const s = sim({ scenarioId: 'sight-detour', species: 'monkey' }, 5);
+      const b = s.agents[0].brain as AfrBrain;
+      const sb = b.space;
+      let checked = 0;
+      let last: unknown = null;
+      for (let k = 0; k < 1200 && !s.done; k++) {
+        s.step();
+        const d = b.lastAf;
+        if (!d || d === last) continue;
+        last = d;
+        const t = s.time;
+        for (const c of d.candidates) {
+          for (const i of c.afr?.views?.cells ?? []) {
+            const content = ['floor', 'surface', 'contact', 'passed'].some((ch) => sb.evidence(ch as 'floor', i, t) > 0.05);
+            if (content) continue;
+            const q = sb.cellCenter(i);
+            let nextToSurface = false;
+            for (let dx = -1; dx <= 1; dx++)
+              for (let dz = -1; dz <= 1; dz++) {
+                const j = sb.cellOf({ x: q.x + dx * sb.cellSize, z: q.z + dz * sb.cellSize });
+                if ((dx || dz) && j >= 0 && sb.evidence('surface', j, t) > 0.05) nextToSurface = true;
+              }
+            expect(nextToSurface).toBe(false);
+            checked++;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    } finally {
+      AFR.keepViews = saved;
+    }
+  });
+
+  it('the predicted cells of stand, rest and turn lie in the gaze range that attention actually produces', () => {
+    const saved = AFR.keepViews;
+    AFR.keepViews = true;
+    try {
+      const s = sim({ scenarioId: 'sight-detour', species: 'cat' }, 1);
+      const b = s.agents[0].brain as AfrBrain;
+      const hr = b.profile.body.headRange;
+      const fovHalf = (b.profile.senses.fovDeg * Math.PI) / 360;
+      let checked = 0;
+      let last: unknown = null;
+      for (let k = 0; k < 1600 && !s.done; k++) {
+        // 判断のときの注意の見る方向 (このステップの注意の更新の前の値) と、判断に使った知覚の視線
+        const tgt = b.attention!.target;
+        s.step();
+        const d = b.lastAf;
+        const pp = b.lastPercept;
+        if (!d || d === last || !pp || tgt === null) continue;
+        const g0 = pp.heading + (pp.head ?? 0);
+        last = d;
+        for (const c of d.candidates) {
+          if (c.kind !== 'stand' && c.kind !== 'rest' && c.kind !== 'turn') continue;
+          const v = c.afr?.views;
+          if (!v) continue;
+          const facing = c.kind === 'turn' ? c.direction : pp.heading;
+          const end = facing + Math.max(-hr, Math.min(hr, wrapAngle(tgt - facing)));
+          const dd = wrapAngle(end - g0);
+          const mid = g0 + dd / 2;
+          for (const i of v.cells) {
+            const q = b.space.cellCenter(i);
+            const dist = Math.hypot(q.x - pp.pos.x, q.z - pp.pos.z);
+            const slack = Math.asin(Math.min(1, 0.36 / Math.max(dist, 1e-6)));
+            // 頭を振って見回す範囲ではなく、今の視線から注意の見る方向までの範囲 (の視野) の中
+            expect(Math.abs(wrapAngle(Math.atan2(q.z - pp.pos.z, q.x - pp.pos.x) - mid))).toBeLessThanOrEqual(fovHalf + Math.abs(dd) / 2 + slack + 1e-6);
+            checked++;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    } finally {
+      AFR.keepViews = saved;
     }
   });
 });

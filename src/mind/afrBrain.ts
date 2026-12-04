@@ -125,30 +125,43 @@ export const AFR = {
    *   止まって見る・向きを変える・休むは、頭を振って見回す (その時間を所要時間に入れる。dev.20 と同じ)。
    *   頭の注意 (どこを見るか) の不確かさは、afr 自身の空間の記憶と同じ予測 (今の位置から識別できると見込む区画・再確認の見込み) から求める (既定)。
    * 'v1' = dev.20 まで (移動の各地点でも頭を振って見回した分の情報を数える。注意は別の 1m の空間の知識を使う。KI-16)
+   * 'held' = (dev.22、§19) 'aligned' に加えて、止まって見る・休む・向きを変えるでも、頭を振って見回すとは見込まない。
+   *   これらの行動は視線の命令を持たず、視線は注意に任されている。注意の見る方向 (世界座標) は保たれ、頭は回せる範囲の端までしか追わない。
+   *   そこで、今の視線から、行動の終わりの体の向きで注意の見る方向へ頭を回した視線までの範囲 (の視野) だけを数える (既定)。
+   *   向きを変えるの所要時間は体が回る時間だけにする (頭を振る時間を入れない)
    */
-  gazeModel: 'aligned' as 'aligned' | 'v1',
+  gazeModel: 'held' as 'held' | 'aligned' | 'v1',
+  /**
+   * (dev.22、§19.3) 面の直後の、中身の分からない区画 (何の証拠も無い区画) の予測。
+   * 'continued' = 面がその区画まで続いているかもしれない (面の位置は区画の中で分からない) ので、識別できるとは予測しない (死角とする。既定)。
+   *   知覚の光線は面の手前の側にしか当たらず、面が続く区画の足元は見えないので、識別できると予測すると同じ予測が繰り返される
+   * 'v1' = dev.21 まで (そこまで視線が通れば、その区画自体は識別できるとみなす)
+   */
+  behindSurface: 'continued' as 'continued' | 'v1',
 };
 
 /**
  * (dev.19) afr の段階ごとの設定 (比較基準の固定)。修正のたびに新しい段階を足し、以前の段階はここで再現できる状態を保つ。
  * 'dev18' = dev.18 時点の既定 (段階 1 で比較基準として固定。指紋は tests/afr.test.ts で検査)
  */
-export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21';
-type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel' | 'gazeModel'>;
-const OLD = { memoryModel: 'world', stallModel: 'obstacle', gazeModel: 'v1' } as const;
+export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21' | 'dev22';
+type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel' | 'gazeModel' | 'behindSurface'>;
+const OLD = { memoryModel: 'world', stallModel: 'obstacle', gazeModel: 'v1', behindSurface: 'v1' } as const;
 export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
   dev15: { infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1', ...OLD },
   dev16: { infoModel: 'sightline', findModel: 'searched', bodySense: 'v1', reachModel: 'v1', ...OLD },
   dev17: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'v1', ...OLD },
   dev18: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', ...OLD },
   /** 段階 2: 施設に依存しない空間の記憶と、進めなかった経験を障害物の位置にしない */
-  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'v1' },
+  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'v1', behindSurface: 'v1' },
   /** 段階 3: 情報の予測を実際の視線・観察の時間に合わせる */
-  dev21: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'aligned' },
+  dev21: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'aligned', behindSurface: 'v1' },
+  /** 段階 3 の追加: 止まって見る・休む・向きを変えるの予測を、実際に起きる視線に合わせる */
+  dev22: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'continued' },
 };
 /** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
 export function setAfrStage(stage: AfrStage): AfrStageFlags {
-  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel };
+  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface };
   Object.assign(AFR, AFR_STAGES[stage]);
   return prev;
 }
@@ -376,7 +389,7 @@ export class AfrBrain extends AfBrain {
     this.unconfirmed = new Uint8Array(this.space.size);
     this.space.listener = (ch, i) => this.onEvidence(ch, i);
     // (dev.21) 頭の注意は、afr 自身の情報の予測と同じ記憶・同じ見込みから、どこを見るかを決める
-    if (AFR.gazeModel === 'aligned' && this.attention) this.attention.fieldSource = (x) => this.gazeField(x);
+    if (AFR.gazeModel !== 'v1' && this.attention) this.attention.fieldSource = (x) => this.gazeField(x);
   }
 
   /** (dev.21) 直近の評価で、今の位置から (頭を振って) 識別できると見込んだ区画と、再確認の見込み (評価の時刻の値) */
@@ -1187,8 +1200,26 @@ export class AfrBrain extends AfBrain {
      *   そこまで視線が通ればその区画自体は見える (床か面かが分かる) が、その先は根拠が無いので数えない。
      * 'v1' (dev.15): 面の高さによる死角を考えない。
      */
+    const contentSeen = (i: number) =>
+      sb.evidence('floor', i, t) > 0.05 || sb.evidence('surface', i, t) > 0.05 || sb.evidence('contact', i, t) > 0.05 || sb.evidence('passed', i, t) > 0.05;
+    /** (dev.22) 隣の区画 (8 方向) に、見通しを遮らない高さの面があれば、その高さ (無ければ −1)。面はこの区画まで続いているかもしれない */
+    const nearSurface = new Map<number, number>();
+    const surfaceNextTo = (i: number): number => {
+      let h = nearSurface.get(i);
+      if (h !== undefined) return h;
+      h = -1;
+      const c = sb.cellCenter(i);
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dz = -1; dz <= 1; dz++) {
+          if (!dx && !dz) continue;
+          const j = sb.cellOf({ x: c.x + dx * sb.cellSize, z: c.z + dz * sb.cellSize });
+          if (j >= 0 && sb.evidence('surface', j, t) > 0.05) h = Math.max(h, Math.min(sb.surfaceHeight[j], TALL));
+        }
+      nearSurface.set(i, h);
+      return h;
+    };
     const view = (pos: Vec2, facing: number, outsideOf?: number, half = sweepHalf): View => {
-      const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)},${half === sweepHalf ? '' : 'f'}`;
+      const key = `${Math.round(pos.x * 4)},${Math.round(pos.z * 4)},${Math.round(facing * 8)},${outsideOf === undefined ? '' : Math.round(outsideOf * 8)},${half === sweepHalf ? '' : Math.round(half * 16)}`;
       let v = views.get(key);
       if (v) return v;
       v = { cells: new Set(), recheck: new Map(), clear: new Set(), frontier: new Set(), shadow: new Set() };
@@ -1228,6 +1259,16 @@ export class AfrBrain extends AfBrain {
           // 足元が見えるのは、区画の中心が足元の知覚の距離 (6m) の中にあるときだけ (知覚と同じ条件)
           const seen = surf ? (h - E) / d > slope : dc <= AFR.floorRange && (TG - E) / dc > slope;
           const und = !this.determined[i] && A(i).passability === 'unknown';
+          // (dev.22) 面のある区画に隣り合う、中身の証拠 (足元・面・接触・通った) の無い区画: 面がこの区画まで続いているかもしれない
+          // (面の位置と奥行きは区画の中で分からず、知覚の光線は面の手前の側にしか当たらない。目の高さの視線が通った証拠は、低い面が無いことを示さない)。
+          // この区画は識別できるとは予測せず (死角)、面がこの区画を出る所まで続くとみなして、その先の視線を見積もる
+          const hn = AFR.behindSurface === 'continued' && !surf && !this.determined[i] && !contentSeen(i) ? surfaceNextTo(i) : -1;
+          if (hn >= 0) {
+            if (hn >= E) break;
+            if (und && dc <= AFR.floorRange) v.shadow.add(i);
+            slope = Math.max(slope, (hn - E) / exitDistance(pos, ux, uz, cc, sb.cellSize / 2));
+            continue;
+          }
           if (und) {
             if (seen) v.cells.add(i);
             else if (surf || dc <= AFR.floorRange) v.shadow.add(i);
@@ -1344,14 +1385,29 @@ export class AfrBrain extends AfBrain {
     };
     const sweep = (4 * b.headRange) / b.headTurnRate;
     const here = viewOf([{ pos: p.pos, facing: p.heading }]);
-    if (AFR.gazeModel === 'aligned') {
+    if (AFR.gazeModel !== 'v1') {
       const hv = view(p.pos, p.heading);
       this.gaze = { cells: hv.cells, recheck: hv.recheck };
     }
     // (dev.21) 移動中は頭を振って見回す時間を所要時間に入れないので、各地点で見えるのは進む向きの視野だけ ('aligned')
-    const moveHalf = AFR.gazeModel === 'aligned' ? fovHalf : sweepHalf;
+    const moveHalf = AFR.gazeModel !== 'v1' ? fovHalf : sweepHalf;
+    /**
+     * (dev.22、'held') 止まって見る・休む・向きを変えるで実際に見える範囲。これらの行動は視線の命令を持たず、視線は注意が決める。
+     * 注意の見る方向は世界座標で保たれ (切り替えは別の方向の評価が一定以上上回ったときだけ)、頭は回せる範囲の端までしか追わない。
+     * 今の視線から、行動の終わりの体の向き (facing) で注意の見る方向へ頭を回した視線までの範囲を、視野ごと数える
+     */
+    const held = AFR.gazeModel === 'held';
+    const gazeNow = p.heading + (p.head ?? 0);
+    const target = this.attention?.target ?? p.heading;
+    const gazeView = (facing: number) => {
+      const end = facing + Math.max(-b.headRange, Math.min(b.headRange, wrapAngle(target - facing)));
+      const d = wrapAngle(end - gazeNow);
+      return viewOf([{ pos: p.pos, facing: wrapAngle(gazeNow + d / 2) }], undefined, Math.min(Math.PI, fovHalf + Math.abs(d) / 2));
+    };
+    const stillView = held ? gazeView(p.heading) : here;
     const still = { speedLevel: null, speed: 0, knownFree: 0, blockedAt: Infinity, reach: 0, feasibility: 1 };
-    raws.push({ c: { key: 'stand', kind: 'stand', direction: p.heading, ...still }, T: sweep, dist: 0, run: false, rest: false, ...here, eat: null, eatT: 0 });
+    // 止まって見るの長さ (止まっている予定の時間) は dev.21 と同じ値。'held' では頭を振る時間ではなく、止まる長さの仮置きとして使う (§19.2)
+    raws.push({ c: { key: 'stand', kind: 'stand', direction: p.heading, ...still }, T: sweep, dist: 0, run: false, rest: false, ...stillView, eat: null, eatT: 0 });
     // 休む: 知覚と注意は休息中も働く (止まって見ると同じ見込み)。終わりは疲労が回復するまで
     raws.push({
       c: { key: 'rest', kind: 'rest', direction: p.heading, ...still },
@@ -1359,7 +1415,7 @@ export class AfrBrain extends AfBrain {
       dist: 0,
       run: false,
       rest: true,
-      ...here,
+      ...stillView,
       eat: null,
       eatT: 0,
     });
@@ -1367,11 +1423,11 @@ export class AfrBrain extends AfBrain {
       const to = wrapAngle(p.heading + side * (Math.PI / 2));
       raws.push({
         c: { key: side > 0 ? 'turn+' : 'turn-', kind: 'turn', direction: to, ...still },
-        T: Math.PI / 2 / b.turnRate + sweep,
+        T: Math.PI / 2 / b.turnRate + (held ? 0 : sweep),
         dist: 0,
         run: false,
         rest: false,
-        ...viewOf([{ pos: p.pos, facing: to }], p.heading),
+        ...(held ? gazeView(to) : viewOf([{ pos: p.pos, facing: to }], p.heading)),
         eat: null,
         eatT: 0,
       });
