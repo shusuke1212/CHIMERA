@@ -18,10 +18,13 @@
  *   npx tsx scripts/afr-review.ts stage2 <施設> [試行数=5]      段階 2 の比較: dev18 (比較基準) / dev20 (施設に依存しない空間の記憶・進めなかった経験を障害物にしない)
  *   npx tsx scripts/afr-review.ts stage3 <施設> [試行数=5]      段階 3 の比較: dev18 / dev20 / dev21 (情報の予測と実際の視線・観察の整合)
  *   npx tsx scripts/afr-review.ts gaze <施設> [試行数=5]        行動の種類ごとの実際の視線 (dev20 / dev21)
+ *   npx tsx scripts/afr-review.ts behind <施設> <種>              (dev.22 の確認) 面に隣り合う中身の分からない区画を識別できないとする条件が、視線の向きに関係なく除外する区画の量
+ *   npx tsx scripts/afr-review.ts gap - -                       (段階 4) 狭い隙間: 予測した進める距離と実際に身体を動かした結果・矛盾の数
  * 環境変数 AFR_BODY=v1|held で、他のモードの身体の感覚の方式を選べる (既定 held = dev.17)。AFR_REACH=v1|body で移動の予測の方式 (既定 body = dev.18)
  * 環境変数 AFR_STAGE=v1|A|B|C で、compare・reasons・detail などの afr の段階を選べる (既定 C = dev.16)
  */
 import { DEFAULT_CONFIG, createSimulation, runExperiment, type ExperimentConfig } from '../src/experiment/runner';
+import { AfBrain } from '../src/mind/afBrain';
 import { AFR, AFR_ENDS, AFR_STOPS, AfrBrain, setAfrStage, type AfrStage, type AfrSummary, type AfrTerm } from '../src/mind/afrBrain';
 import { assessCell, bodyCapabilities } from '../src/mind/traversal';
 import type { MindModel } from '../src/mind/mind';
@@ -849,4 +852,200 @@ if (mode === 'gaze') {
       }
     }
   Object.assign(AFR, saved);
+}
+
+if (mode === 'gap') {
+  // (段階 4、検証のみ) 狭い隙間: 予測した進める距離と、実際に身体を動かした結果を比べる (施設は追加しない。検証用の世界をこの中で作る)
+  // 1 枚の高い壁 (x = ±0.2、高さ 1.5m) の z = 0 に幅 w の隙間。壁から D = 2m の所から、壁の法線と角度 θ の向きで隙間の中心へ向かう
+  //  - 隙間の中心は区画 (0.5m) の境界の上 (z = 0) と区画の中 (z = 0.25) の 2 通り (afr の記憶の格子は世界座標の 0.5m の倍数に揃う)
+  //  - 物理: 体 (半径 r) が真っ直ぐ通れるか = w cosθ − 厚さ sinθ ≥ 2r (真の世界の幾何。観察者の値)
+  //  - 証拠: 個体の知覚 (今見えている面の点) と記憶 (区画の中で知覚した障害物の点の範囲) のうち、進む線の横 r 以内にある点の有無
+  //  - 予測: afr の確かに進める距離 (probe。中心線の区画の評価 + 体の幅)。見えている場合 = 今の知覚と記憶、記憶だけ = 今の知覚を使わない (同じ位置から)
+  //  - 結果: 同じ向きへ歩く命令を出し続けたとき、通れたか・触れたか・反射が速さを制限したか
+  const T = 0.4;
+  const D = 2;
+  const widths = (r: number) => [2.0, 1.2, 2 * r + 0.1, 2 * r + 0.02, 2 * r - 0.05, 0.5];
+  console.log('### 狭い隙間 (段階 4)。予測は afr dev.22 の既定。1 秒その場で見てから評価し、その後同じ向きへ歩かせる');
+  console.log('| 種 | 幅 m | 角度 | 隙間の中心 | 物理的に真っ直ぐ通れる | 見え方 | 証拠: 進む線の横 r 以内の点 (最小の横のずれ m) | 予測: 中心線の区画の評価で塞がる距離 m | 予測: 体の幅で触れる距離 m | 予測: 確かに進める距離 m (通過に要る距離) | 予測の判定 | 結果: 通れた / 触れた / 反射 | 矛盾 |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  const tally = { c1: 0, c1calc: 0, c2calc: 0, c2cautious: 0, n: 0 };
+  for (const species of ['monkey', 'cat'] as const) {
+    for (const deg of [0, 20, 40]) {
+      const th = (deg * Math.PI) / 180;
+      for (const zc of [0, 0.25])
+      for (const w of widths(species === 'monkey' ? 0.35 : 0.3)) {
+        const half = w / 2;
+        const pos0 = { x: T / 2 + D, z: zc + (T / 2 + D) * Math.tan(th) };
+        const dir = Math.atan2(zc - pos0.z, -pos0.x);
+        const scenario = {
+          id: 'afr-gap-check',
+          name: '検証用の隙間',
+          purpose: '(afr の検証用) 狭い隙間',
+          duration: 40,
+          world: {
+            width: 16,
+            depth: 16,
+            obstacles: [
+              { minX: -T / 2, maxX: T / 2, minZ: -8, maxZ: zc - half, height: 1.5 },
+              { minX: -T / 2, maxX: T / 2, minZ: zc + half, maxZ: 8, height: 1.5 },
+            ],
+            landmarks: [],
+            food: { count: 0, energy: 0, respawnDelay: 0 },
+          },
+          spawn: { pos: pos0, heading: dir },
+        };
+        const sim = createSimulation({ ...DEFAULT_CONFIG, scenario, scenarioId: scenario.id, species, mindModel: 'afr' }, 1);
+        const ag = sim.agents[0];
+        const b = ag.brain as AfrBrain;
+        const r = b.profile.body.radius;
+        // 1 秒その場で見る (体は動かさない。頭は注意に任せる)
+        while ((b.lastPercept?.time ?? 0) < 1) {
+          sim.step();
+          ag.body.pos = { ...pos0 };
+          ag.body.heading = dir;
+          ag.body.speed = 0;
+        }
+        const p = b.lastPercept!;
+        const through = (D + T + r) / Math.cos(th);
+        const phys = w * Math.cos(th) - T * Math.sin(th) >= 2 * r;
+        // 証拠: afr の体の幅の予測と同じ点の集合 (今見えている面の点 + 今見えていない区画のうち通過不能とする強さの証拠のある区画の点の範囲の周)
+        const evid = (from: { x: number; z: number }) => {
+          const ux = Math.cos(dir);
+          const uz = Math.sin(dir);
+          const bb = b as unknown as { bodyViewAt: (t: number, f: unknown) => { points: { x: number; z: number }[]; covered: Set<number>; obstacle: Map<number, boolean> }; obstacleCell: (j: number, t: number, m: Map<number, boolean>) => boolean };
+          const bv = bb.bodyViewAt(p.time, from);
+          const pts = [...bv.points];
+          for (let i = 0; i < b.space.size; i++) {
+            if (bv.covered.has(i) || !bb.obstacleCell(i, p.time, bv.obstacle)) continue;
+            const bx = b.space.obstacleRange(i);
+            if (!bx) continue;
+            for (let k = 0; k <= 10; k++) {
+              const x = bx.minX + ((bx.maxX - bx.minX) * k) / 10;
+              const z = bx.minZ + ((bx.maxZ - bx.minZ) * k) / 10;
+              pts.push({ x, z: bx.minZ }, { x, z: bx.maxZ }, { x: bx.minX, z }, { x: bx.maxX, z });
+            }
+          }
+          let minLat = Infinity;
+          for (const q of pts) {
+            const along = (q.x - from.x) * ux + (q.z - from.z) * uz;
+            if (along <= 0 || along > through + 0.5) continue;
+            minLat = Math.min(minLat, Math.abs((q.x - from.x) * uz - (q.z - from.z) * ux));
+          }
+          return minLat;
+        };
+        const rows: [string, { knownFree: number; blockedAt: number }, number, number, number][] = [];
+        const probe = (from: { x: number; z: number }) => (b as unknown as { probe: (a: number, f: unknown, t: number, m: string) => { knownFree: number; blockedAt: number } }).probe(dir, from, p.time, 'walk');
+        const baseProbe = AfBrain.prototype['probe' as keyof AfBrain] as unknown as (this: AfrBrain, a: number, f: unknown, t: number, m: string) => { blockedAt: number; knownFree: number };
+        for (const [label, from] of [
+          ['見えている', p.pos],
+          ['記憶だけ', { x: p.pos.x + 1e-7, z: p.pos.z }],
+        ] as const) {
+          const pr = probe(from);
+          const cell = baseProbe.call(b, dir, from, p.time, 'walk');
+          const bf = b.bodyFree(dir, from, p.time, cell.knownFree);
+          rows.push([label, pr, cell.blockedAt, bf, evid(from)]);
+        }
+        // 実際に歩かせる (同じ向き・歩く速さ。身体と反射は通常どおり)
+        b.decide = () => ({ kind: 'move', direction: dir, speed: b.profile.body.walkSpeed, gait: 'walk', look: dir });
+        let passed = false;
+        let touched = false;
+        let reflex = false;
+        const tEnd = p.time + through / b.profile.body.walkSpeed + 4;
+        while (!sim.done && (b.lastPercept?.time ?? 0) < tEnd) {
+          sim.step();
+          touched ||= ag.body.contactAngle !== null;
+          reflex ||= ag.body.reflexLimited;
+          if (ag.body.pos.x < -T / 2 - r) {
+            passed = true;
+            break;
+          }
+        }
+        for (const [label, pr, cellBlock, bf, minLat] of rows) {
+          const verdict = pr.blockedAt < through ? '塞がる' : pr.knownFree >= through ? '通れる' : '分からない (その先の証拠なし)';
+          let c = '';
+          if (verdict === '通れる' && !passed) {
+            c = minLat < r ? '矛盾 1 (計算: 体の幅に入る証拠があるのに通れる)' : '矛盾 1 (証拠に体の幅に入る点が無い)';
+            if (minLat < r) tally.c1calc++;
+            else tally.c1++;
+          } else if (verdict === '塞がる' && phys) {
+            if (minLat >= r) {
+              c = '矛盾 2 (計算: 証拠は体の幅の外なのに塞がる)';
+              tally.c2calc++;
+            } else {
+              c = '慎重 (証拠が体の幅に入る)';
+              tally.c2cautious++;
+            }
+          }
+          tally.n++;
+          console.log(
+            `| ${species === 'monkey' ? 'サル' : 'ネコ'} | ${f(w, 2)} | ${deg}° | ${zc ? '区画の中' : '区画の境界'} | ${phys ? '○' : '×'} | ${label} | ${Number.isFinite(minLat) ? (minLat < r ? `あり (${f(minLat, 2)})` : `なし (${f(minLat, 2)})`) : 'なし'} | ${Number.isFinite(cellBlock) ? f(cellBlock, 2) : '—'} | ${Number.isFinite(bf) ? f(bf, 2) : '—'} | ${f(pr.knownFree, 2)} (${f(through, 2)}) | ${verdict} | ${passed ? '○' : '×'} / ${touched ? '○' : '×'} / ${reflex ? '○' : '×'} | ${c} |`,
+          );
+        }
+      }
+    }
+  }
+  console.log(`\n矛盾 1 (証拠なし): ${tally.c1} / 矛盾 1 (計算): ${tally.c1calc} / 矛盾 2 (計算): ${tally.c2calc} / 慎重な判断: ${tally.c2cautious} (評価 ${tally.n})`);
+}
+
+if (mode === 'behind') {
+  // (dev.22 の確認) behindSurface 'continued' の条件 (面の証拠も中身の証拠も無く、判断できていない区画で、8 方向の隣に面の証拠がある) に当てはまる区画を、
+  // 判断のたびに今の位置から数える。観察者が真の世界で、今の位置から足元が実際に見えるか・視線が隣の面の区画を通るかを調べる
+  console.log('| 施設 | 種 | 判断 | 6m 以内の判断できていない区画 / 判断 | 条件に当てはまる区画 / 判断 (割合) | うち視線が隣の面の区画を通らない | その中で実際に足元が見える | 視線が面の区画を通る中で実際に見える | 当てはまった区画 (延べでなく) | どこかの判断の位置から実際に見えた | 面の区画を通らずに見えた | 試行の終わりに判断できた |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  const N = 5;
+  const tot = { dec: 0, und: 0, S: 0, Sopen: 0, Svis: 0, SopenVis: 0, SbetweenVis: 0, uniq: 0, uniqVisEver: 0, uniqOpenEver: 0, uniqDet: 0, uniqDetNoVisOpen: 0 };
+  for (let k = 1; k <= N; k++) {
+    const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species: nArg as 'monkey', mindModel: 'afr' }, k);
+    const b = sim.agents[0].brain as AfrBrain;
+    const sb = b.space;
+    const E = b.profile.senses.eyeHeight;
+    let last: unknown = null;
+    const seen = new Map<number, { vis: boolean; open: boolean }>();
+    while (!sim.done) {
+      sim.step();
+      if (b.lastAf === last) continue;
+      last = b.lastAf;
+      const p = b.lastPercept!;
+      const t = p.time;
+      const pos = p.pos;
+      tot.dec++;
+      const ev = (k: string, i: number) => sb.evidence(k as 'floor', i, t) > 0.05;
+      for (const i of sb.cellsWithin(pos, AFR.floorRange)) {
+        if (b.isDetermined(i) || ev('surface', i)) continue;
+        const c = sb.cellCenter(i);
+        if (Math.hypot(c.x - pos.x, c.z - pos.z) > AFR.floorRange || sb.cellOf(pos) === i) continue;
+        tot.und++;
+        if (ev('floor', i) || ev('contact', i) || ev('passed', i)) continue;
+        const nb: number[] = [];
+        for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+          if (!dx && !dz) continue;
+          const j = sb.cellOf({ x: c.x + dx * sb.cellSize, z: c.z + dz * sb.cellSize });
+          if (j >= 0 && ev('surface', j)) nb.push(j);
+        }
+        if (!nb.length) continue;
+        tot.S++;
+        // 視線 (今の位置から区画の中心) が、隣の面の区画を通ってから届くか
+        const L = Math.hypot(c.x - pos.x, c.z - pos.z);
+        let between = false;
+        for (let d = 0; d < L; d += 0.05) {
+          const j = sb.cellOf({ x: pos.x + ((c.x - pos.x) * d) / L, z: pos.z + ((c.z - pos.z) * d) / L });
+          if (nb.includes(j)) { between = true; break; }
+        }
+        const vis = sim.world.visibleFrom(pos, E, c, AFR.groundSightHeight);
+        if (!between) { tot.Sopen++; if (vis) tot.SopenVis++; } else if (vis) tot.SbetweenVis++;
+        if (vis) tot.Svis++;
+        const s = seen.get(i) ?? { vis: false, open: false };
+        s.vis ||= vis; s.open ||= !between && vis;
+        seen.set(i, s);
+      }
+    }
+    for (const [i, s] of seen) {
+      tot.uniq++;
+      if (s.vis) tot.uniqVisEver++;
+      if (s.open) tot.uniqOpenEver++;
+      if (b.isDetermined(i)) tot.uniqDet++;
+    }
+  }
+  const pc = (a: number, b: number) => `${((100 * a) / Math.max(1, b)).toFixed(0)}%`;
+  console.log(`| ${scenarioId} | ${nArg} | ${tot.dec} | ${(tot.und / tot.dec).toFixed(1)} | ${(tot.S / tot.dec).toFixed(1)} (${pc(tot.S, tot.und)}) | ${pc(tot.Sopen, tot.S)} | ${pc(tot.SopenVis, tot.Sopen)} | ${pc(tot.SbetweenVis, tot.S - tot.Sopen)} | ${tot.uniq} | ${pc(tot.uniqVisEver, tot.uniq)} | ${pc(tot.uniqOpenEver, tot.uniq)} | ${pc(tot.uniqDet, tot.uniq)} |`);
 }
