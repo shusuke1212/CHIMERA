@@ -375,6 +375,8 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
   });
 
   it('never predicts a longer reach than the centreline probe (dev.17) for its move candidates', () => {
+    // (dev.23) 'located' は面の位置を知覚した区画を体の幅で判断するので、この性質は dev.18〜dev.22 の 'body' で確かめる
+    const stage = setAfrStage('dev22');
     const sim = run({ scenarioId: 'gap-room', species: 'monkey' }, 1);
     const b = sim.agents[0].brain as AfrBrain;
     const probe = (b as unknown as { probe(a: number, f: { x: number; z: number }, t: number, m: 'walk' | 'run'): { knownFree: number } }).probe.bind(b);
@@ -398,14 +400,15 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
     }
     expect(checked).toBeGreaterThan(0);
     expect(narrower).toBeGreaterThan(0);
+    Object.assign(AFR, stage);
   });
 });
 
 describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adjustments', () => {
   const run = (cfg: Partial<ExperimentConfig>) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, 0).runToEnd().fingerprint;
 
-  it('the default is the newest stage (dev.22); dev.18 stays reproducible as the baseline', () => {
-    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface }).toEqual(AFR_STAGES.dev22);
+  it('the default is the newest stage (dev.23); dev.18 stays reproducible as the baseline', () => {
+    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface }).toEqual(AFR_STAGES.dev23);
   });
 
   it('setAfrStage("dev18") reproduces the dev.18 fingerprints (several facilities, species and physiology)', () => {
@@ -638,6 +641,8 @@ describe('(afr dev.22) standing, resting and turning do not count a head sweep t
 
   it('a cell next to a seen surface, with no evidence of its content, is not predicted identifiable (the surface may continue into it)', () => {
     const saved = AFR.keepViews;
+    // (dev.23 で見る位置を考えるようにしたので、dev.22 の設定で確かめる)
+    const stage = setAfrStage('dev22');
     AFR.keepViews = true;
     try {
       const s = sim({ scenarioId: 'sight-detour', species: 'monkey' }, 5);
@@ -670,6 +675,7 @@ describe('(afr dev.22) standing, resting and turning do not count a head sweep t
       expect(checked).toBeGreaterThan(0);
     } finally {
       AFR.keepViews = saved;
+      Object.assign(AFR, stage);
     }
   });
 
@@ -706,6 +712,131 @@ describe('(afr dev.22) standing, resting and turning do not count a head sweep t
             const slack = Math.asin(Math.min(1, 0.36 / Math.max(dist, 1e-6)));
             // 頭を振って見回す範囲ではなく、今の視線から注意の見る方向までの範囲 (の視野) の中
             expect(Math.abs(wrapAngle(Math.atan2(q.z - pp.pos.z, q.x - pp.pos.x) - mid))).toBeLessThanOrEqual(fovHalf + Math.abs(dd) / 2 + slack + 1e-6);
+            checked++;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    } finally {
+      AFR.keepViews = saved;
+    }
+  });
+});
+
+describe('(afr dev.23) identifiability depends on where the sight line comes from, and a perceived surface position is judged with the body width', () => {
+  const sim = (cfg: Partial<ExperimentConfig>, trial = 0) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('setAfrStage("dev22") reproduces the dev.22 fingerprints', () => {
+    const prev = setAfrStage('dev22');
+    try {
+      expect(sim({ scenarioId: 'sight-detour', species: 'monkey' }).runToEnd().fingerprint).toBe('cf96cb1b-3600');
+      expect(sim({ scenarioId: 'empty-field', species: 'monkey' }).runToEnd().fingerprint).toBe('30195414-2879');
+      expect(sim({ scenarioId: 'gap-room', species: 'monkey' }).runToEnd().fingerprint).toBe('b84e25f3-2769');
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
+  /** 空の施設で、記憶だけに、x = 1.9 に面のある幅 0.8m の隙間 (中心 z0) を作る。足元は x ∈ [−0.5, 6] で見えたことにする */
+  const gapMemory = (z0: number, time: number, floorTo = 6) => {
+    const s = sim({ scenarioId: 'empty-field', species: 'monkey' });
+    s.step();
+    const b = s.agents[0].brain as AfrBrain;
+    const sb = b.space;
+    const raw = sb as unknown as { add(ch: string, i: number, t: number, g: number): void; extendBox(i: number, q: { x: number; z: number }): void };
+    const pos = { x: 0, z: z0 };
+    b.lastPercept = { ...b.lastPercept!, time, pos, heading: 0, surfaces: { range: 12, rays: [] } };
+    for (let x = -0.25; x <= floorTo; x += 0.5) for (let z = z0 - 1.5; z <= z0 + 1.5; z += 0.25) raw.add('floor', sb.cellOf({ x, z }), time, 1);
+    for (const side of [1, -1])
+      for (const dz of [0.4, 0.5, 0.6, 0.7]) {
+        const q = { x: 1.9, z: z0 + side * dz };
+        const i = sb.cellOf(q);
+        raw.add('surface', i, time, 1);
+        sb.surfaceHeight[i] = 1.5;
+        raw.extendBox(i, q);
+      }
+    const probe = (b as unknown as { probe(a: number, f: { x: number; z: number }, t: number, m: 'walk' | 'run'): { knownFree: number; blockedAt: number } }).probe.bind(b);
+    return { b, sb, raw, pos, probe };
+  };
+
+  it('a gap wider than the body stays open whether its centre is on a 0.5 m cell boundary or inside a cell (same body, perception and geometry)', () => {
+    const t = 7e6;
+    for (const z0 of [0, 0.25]) {
+      const { b, pos, probe } = gapMemory(z0, t + z0);
+      expect(b.profile.body.radius * 2).toBeLessThan(0.8);
+      expect(probe(0, pos, t + z0, 'walk').knownFree).toBeGreaterThan(3);
+    }
+    // dev.22 ('body') では、中心が区画の境界にあると中心線の区画の面の証拠で塞がっていた (KI-21)
+    const stage = setAfrStage('dev22');
+    try {
+      const { pos, probe } = gapMemory(0, t + 1);
+      expect(probe(0, pos, t + 1, 'walk').blockedAt).toBeLessThan(2);
+    } finally {
+      Object.assign(AFR, stage);
+    }
+  });
+
+  it('still stops at contact evidence and at cells whose passability is unknown (only the located surface evidence is left to the body width)', () => {
+    const t = 8e6;
+    const c = gapMemory(0, t);
+    // 中心線の区画に接触の証拠 (触れた点は体の幅の外) があれば、区画で塞がる
+    const j = c.sb.cellOf({ x: 1.1, z: 0.1 });
+    c.raw.add('contact', j, t, 1);
+    c.raw.extendBox(j, { x: 1.0, z: 0.45 });
+    expect(c.probe(0, c.pos, t, 'walk').blockedAt).toBeLessThan(1.25);
+    // 足元を見ていない (通れるか分からない) 区画の手前で止まる
+    const u = gapMemory(0, t + 1, 1.0);
+    expect(u.probe(0, u.pos, t + 1, 'walk').knownFree).toBeLessThan(1.6);
+  });
+
+  it('the other models do not change: af3 uses the plain cell judgement (assessCell without the located option)', () => {
+    const t = 9e6;
+    const { sb } = gapMemory(0, t);
+    const cap = bodyCapabilities((sim({ scenarioId: 'empty-field', species: 'monkey' }).agents[0].brain as AfrBrain).profile, 'walk');
+    const i = sb.cellOf({ x: 1.9, z: 0.1 });
+    expect(assessCell(sb, i, t, cap).passability).toBe('blocked');
+    expect(assessCell(sb, i, t, cap, (j) => sb.obstacleRange(j) !== null).passability).not.toBe('blocked');
+  });
+
+  it('a content-unknown cell next to a surface is predicted identifiable only when its sight line does not come in from the surface side', () => {
+    const saved = AFR.keepViews;
+    AFR.keepViews = true;
+    try {
+      const s = sim({ scenarioId: 'sight-detour', species: 'monkey' }, 5);
+      const b = s.agents[0].brain as AfrBrain;
+      const sb = b.space;
+      let checked = 0;
+      let last: unknown = null;
+      const surfaceNext = (i: number, t: number) => {
+        const q = sb.cellCenter(i);
+        for (let dx = -1; dx <= 1; dx++)
+          for (let dz = -1; dz <= 1; dz++) {
+            const j = sb.cellOf({ x: q.x + dx * sb.cellSize, z: q.z + dz * sb.cellSize });
+            if ((dx || dz) && j >= 0 && sb.evidence('surface', j, t) > 0.05) return true;
+          }
+        return false;
+      };
+      const content = (i: number, t: number) => ['floor', 'surface', 'contact', 'passed'].some((ch) => sb.evidence(ch as 'floor', i, t) > 0.05);
+      for (let k = 0; k < 1200 && !s.done; k++) {
+        s.step();
+        const d = b.lastAf;
+        const p = b.lastPercept;
+        if (!d || d === last || !p) continue;
+        last = d;
+        const t = p.time;
+        for (const c of d.candidates) {
+          // 止まって見る・休む・向きを変えるは、今の位置から見る
+          if (c.kind !== 'stand' && c.kind !== 'rest' && c.kind !== 'turn') continue;
+          for (const i of c.afr?.views?.cells ?? []) {
+            if (content(i, t) || !surfaceNext(i, t)) continue;
+            const q = sb.cellCenter(i);
+            const L = Math.hypot(q.x - p.pos.x, q.z - p.pos.z);
+            let e = i;
+            for (let dd = 0.05; dd < L && e === i; dd += 0.05) e = sb.cellOf({ x: q.x + ((p.pos.x - q.x) * dd) / L, z: q.z + ((p.pos.z - q.z) * dd) / L });
+            if (e < 0 || e === i || e === sb.cellOf(p.pos)) continue;
+            // 入ってくる側の区画は、面でも、面が続いているかもしれない中身の分からない区画でもない
+            expect(sb.evidence('surface', e, t) > 0.05).toBe(false);
+            expect(!content(e, t) && !b.isDetermined(e) && surfaceNext(e, t)).toBe(false);
             checked++;
           }
         }

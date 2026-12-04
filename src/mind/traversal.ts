@@ -90,7 +90,17 @@ export const TRAVERSAL = {
  * - 体のすぐ外側の面 → 負荷・危険
  * - その区画で身体が通った・足元が見えた → 通過可能の側 (視線が通ったことは使わない)
  */
-export function assessCell(sb: SpaceBelief, i: number, time: number, cap: BodyCapabilities): CellAssessment {
+export function assessCell(
+  sb: SpaceBelief,
+  i: number,
+  time: number,
+  cap: BodyCapabilities,
+  /**
+   * (afr dev.23) 面の位置を知覚している区画か。true の区画の面の証拠は、通過不能の判定に入れない
+   * (呼ぶ側が、知覚した面の点と体の幅で別に判断する)。接触・進めなかった証拠・未知の扱いは変えない。省略すると従来どおり
+   */
+  locatedSurface?: (j: number) => boolean,
+): CellAssessment {
   const c = sb.cellCenter(i);
   let obstacle = 0;
   let near = 0;
@@ -104,7 +114,7 @@ export function assessCell(sb: SpaceBelief, i: number, time: number, cap: BodyCa
     if (d <= body) {
       obstacle = Math.max(
         obstacle,
-        surf * TRAVERSAL.surfaceWeight,
+        locatedSurface?.(j) ? 0 : surf * TRAVERSAL.surfaceWeight,
         sb.evidence('contact', j, time) * TRAVERSAL.contactWeight,
         sb.stallAsObstacle ? sb.evidence('stall', j, time) * TRAVERSAL.stallWeight : 0,
       );
