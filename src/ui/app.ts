@@ -912,11 +912,21 @@ export class LabApp {
         ? `区画あたり見つかる ${s.foodFind.toExponential(1)} (見つけた ${s.foodsFound} / 判断した区画 ${fx.determined}。dev.15 の方式)`
         : `1m² あたり ${(s.foodFind / area).toExponential(1)} (見つけた ${fx.found} / 識別できる条件で見た区画 ${fx.searched}。確認できなかった区画 ${fx.unconfirmed} とまだ見ていない所は、無い証拠にしない)`,
     );
-    add('見つけた食べ物に届く見込み (経験から)', AFR.findModel === 'v1' ? '1 とみなす (dev.15 の方式)' : `${f(b.reachRate())} (届いた ${fx.reached} / 見つけた ${fx.found})`);
+    add(
+      '見つけた食べ物に届く見込み (経験から)',
+      AFR.findModel === 'v1'
+        ? '1 とみなす (dev.15 の方式)'
+        : AFR.reachCount === 'attempted'
+          ? `${f(b.reachRate())} (目指して届いた ${fx.reached} / 目指して届かなかった ${fx.failed}。見つけた ${fx.found} のうち、目指さなかった・途中で変えたものは数えない)`
+          : `${f(b.reachRate())} (届いた ${fx.reached} / 見つけた ${fx.found})`,
+    );
     const cf = act ? b.lastDetail.get(act.key)?.find : null;
     add(
       '選んだ行動で、まだ見ていない所に食べ物を見つける見込み',
-      cf ? `${f(cf.pFind, 3)} (新しく見る区画 ${f(cf.n, 0)}) × 届く見込み ${f(cf.pReach)} × 食べたときの改善 (動機) ${k3(cf.stake)}/1000` : '—',
+      cf
+        ? `${f(cf.pFind, 3)} (新しく見る区画 ${f(cf.n, 0)}) × 届く見込み ${f(cf.pReach)} × 食べたときの改善 (動機) ${k3(cf.stake)}/1000` +
+            (cf.travel !== undefined ? `。見つけた後に行く時間の見込み ${f(cf.travel)} 秒 (食べるまでの時間に足す)` : '')
+        : '—',
     );
     add('1 個のエネルギーの見込み', `${f(s.foodGain)} (食べた ${s.ate})`);
     const cb = act ? b.lastDetail.get(act.key)?.basis : null;
