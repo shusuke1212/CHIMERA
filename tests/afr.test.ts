@@ -141,7 +141,11 @@ describe('(afr) research model: internal-state deviation with perception-bounded
       const d = c.afr!;
       const sum = d.gains.cost + d.gains.rest + d.gains.info + d.gains.eat + d.gains.inst;
       expect(sum).toBeCloseTo(d.total, 12);
-      expect(c.value).toBeCloseTo(d.total / Math.max(d.T, 1e-3), 12);
+      // (dev.24) inst (食べたときの改善の期待値) だけは、食べ物へ行く時間を足した時間で割る (KI-25)
+      const T = Math.max(d.T, 1e-3);
+      const rel = d.instRel ?? { value: 0, travel: 0 };
+      expect(c.value).toBeCloseTo((d.total - d.gains.inst) / T + rel.value / (T + rel.travel) + (d.gains.inst - rel.value) / (T + (d.find?.travel ?? 0)), 12);
+      if (d.gains.inst > 0) expect(c.value).toBeLessThan(d.total / T);
       if (c.kind === 'move' && c.feasibility > 0) expect(d.gains.cost).toBeLessThan(0);
     }
   });
@@ -163,7 +167,7 @@ describe('(afr) research model: internal-state deviation with perception-bounded
 describe('(afr dev.16) information prediction from sight lines and discovery expectation from search experience', () => {
   const run = (cfg: Partial<ExperimentConfig>, trial: number) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
   const withAfr = <T>(patch: Partial<typeof AFR>, f: () => T): T => {
-    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface };
+    const saved = { infoModel: AFR.infoModel, findModel: AFR.findModel, keepViews: AFR.keepViews, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface, reachCount: AFR.reachCount, instTime: AFR.instTime };
     Object.assign(AFR, patch);
     try {
       return f();
@@ -231,7 +235,8 @@ describe('(afr dev.16) information prediction from sight lines and discovery exp
       // 同じ区画は 1 回だけ数える
       expect(x.searched + x.unconfirmed).toBeLessThanOrEqual(b.space.size);
       expect(b.foodFindRate()).toBeCloseTo((AFR.foodFindPrior.found + x.found) / (AFR.foodFindPrior.cells + x.searched), 12);
-      expect(b.reachRate()).toBeCloseTo((AFR.reachPrior.reached + x.reached) / (AFR.reachPrior.found + x.found), 12);
+      // (dev.24) 目指した食べ物の結果 (届いた・届かなかった) だけを分母にする (KI-24)
+      expect(b.reachRate()).toBeCloseTo((AFR.reachPrior.reached + x.reached) / (AFR.reachPrior.found + x.reached + x.failed), 12);
       if (b.lastAf === last) continue;
       last = b.lastAf;
       for (const d of b.lastDetail.values()) {
@@ -407,8 +412,8 @@ describe('(afr dev.18) move prediction considers the body width, using only perc
 describe('(afr dev.19) the dev.18 afr is fixed as the baseline for the final adjustments', () => {
   const run = (cfg: Partial<ExperimentConfig>) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, 0).runToEnd().fingerprint;
 
-  it('the default is the newest stage (dev.23); dev.18 stays reproducible as the baseline', () => {
-    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface }).toEqual(AFR_STAGES.dev23);
+  it('the default is the newest stage (dev.24); dev.18 stays reproducible as the baseline', () => {
+    expect({ infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface, reachCount: AFR.reachCount, instTime: AFR.instTime }).toEqual(AFR_STAGES.dev24);
   });
 
   it('setAfrStage("dev18") reproduces the dev.18 fingerprints (several facilities, species and physiology)', () => {
@@ -845,5 +850,98 @@ describe('(afr dev.23) identifiability depends on where the sight line comes fro
     } finally {
       AFR.keepViews = saved;
     }
+  });
+});
+
+describe('(afr dev.24) reach expectation from attempted foods only, and the time until the meal for unseen-food information', () => {
+  const sim = (cfg: Partial<ExperimentConfig>, trial = 1) => createSimulation({ ...DEFAULT_CONFIG, mindModel: 'afr', ...cfg } as ExperimentConfig, trial);
+
+  it('setAfrStage("dev23") reproduces the dev.23 fingerprints', () => {
+    const prev = setAfrStage('dev23');
+    try {
+      expect(sim({ scenarioId: 'sight-detour', species: 'monkey' }).runToEnd().fingerprint).toBe('990c0e2a-3600');
+      expect(sim({ scenarioId: 'empty-field', species: 'monkey' }).runToEnd().fingerprint).toBe('9afc12de-2835');
+      expect(sim({ scenarioId: 'open-field', species: 'cat' }).runToEnd().fingerprint).toBe('a8b5053d-3600');
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
+  it('(dev.24、entry) a surface in the own cell can block the sight line to the cell behind it: no endless turning against the low box (occluded-rooms, trial 1)', () => {
+    // dev.23 の判定に KI-24 だけを足すと、低い箱に体を寄せた位置で、自分の区画の面の向こうの区画を識別できると予測し続け、
+    // 向きを変えるを 118 回続けて選んだ。自分の区画も入る側として調べれば、予測と観察が一致し、繰り返さない
+    const prev = setAfrStage('dev23');
+    try {
+      AFR.reachCount = 'attempted';
+      AFR.behindSurface = 'entry';
+      const s = sim({ scenarioId: 'occluded-rooms', species: 'monkey' });
+      const b = s.agents[0].brain as AfrBrain;
+      let last: unknown = null;
+      let run = 0;
+      let maxRun = 0;
+      while (!s.done) {
+        s.step();
+        const d = b.lastAf;
+        if (!d || d === last) continue;
+        last = d;
+        run = d.chosen.kind === 'turn' ? run + 1 : 0;
+        maxRun = Math.max(maxRun, run);
+      }
+      expect(maxRun).toBeLessThanOrEqual(5);
+    } finally {
+      Object.assign(AFR, prev);
+    }
+  });
+
+  it('(KI-24) finding a food does not lower the reach expectation; only attempts that ended unable to go on count as not reached', () => {
+    const s = sim({ scenarioId: 'open-field', species: 'monkey' });
+    const b = s.agents[0].brain as AfrBrain;
+    let prev = b.findExperience();
+    let prevRate = b.reachRate();
+    let failEnds = 0;
+    const seen = new Set<object>();
+    let foundWithoutOutcome = 0;
+    while (!s.done) {
+      s.step();
+      const x = b.findExperience();
+      if (x.found > prev.found && x.reached === prev.reached && x.failed === prev.failed) {
+        foundWithoutOutcome++;
+        expect(b.reachRate()).toBe(prevRate);
+      }
+      for (const r of b.records) {
+        if (!r.end || seen.has(r)) continue;
+        seen.add(r);
+        if (r.target && (r.end === 'infeasible' || r.end === 'edge' || (r.end === 'completed' && r.target.via === 'path'))) failEnds++;
+      }
+      expect(b.reachRate()).toBeCloseTo((AFR.reachPrior.reached + x.reached) / (AFR.reachPrior.found + x.reached + x.failed), 12);
+      prev = x;
+      prevRate = b.reachRate();
+    }
+    expect(foundWithoutOutcome).toBeGreaterThan(0);
+    // 届かなかった食べ物は、身体的に進めなくなった・道筋の上で最後まで続けても食べられなかった行動の数を超えない (中断 better・event は数えない)
+    expect(b.findExperience().failed).toBeLessThanOrEqual(failEnds);
+    expect(b.findExperience().failed).toBeLessThan(b.findExperience().found - b.findExperience().reached + 1);
+  });
+
+  it('(KI-25) only the meal part (inst) waits for the travel time; the curiosity information keeps the action time', () => {
+    const s = sim({ scenarioId: 'occluded-rooms', species: 'monkey' });
+    const b = s.agents[0].brain as AfrBrain;
+    let checked = 0;
+    for (let i = 0; i < 600; i++) {
+      s.step();
+      for (const c of b.lastCandidates) {
+        const d = c.afr!;
+        if (!d.find || d.find.pFind <= 0 || d.cells === 0) continue;
+        // 行く時間は、新しく見る区画への距離 (口が届くまで) を歩く時間で、0 より大きい
+        expect(d.find.travel).toBeGreaterThan(0);
+        const T = Math.max(d.T, 1e-3);
+        const rel = d.instRel ?? { value: 0, travel: 0 };
+        const withoutInst = (d.total - d.gains.inst) / T;
+        // 好奇心の情報などの項は行動の時間だけで割り、inst の分だけが長い時間で割られる
+        expect(c.value - withoutInst).toBeCloseTo(rel.value / (T + rel.travel) + (d.gains.inst - rel.value) / (T + d.find.travel!), 12);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });

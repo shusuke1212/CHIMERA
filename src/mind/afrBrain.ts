@@ -143,34 +143,58 @@ export const AFR = {
    *   その区画に入るかを調べ、入ってくる側の区画に面の証拠がある (またはその区画自身が、面が続いているかもしれない中身の分からない区画である)
    *   ときだけ、面がこの区画に続いて視線を遮るかもしれないとして識別できないとする (既定)。反対側・横から見るときは、面が続いていても
    *   その面か足元が見えるので、通常の視線の見積もりで判断する (KI-20)
+   * 'entry' = (dev.24、§24.3) 'sightline' のうち、視線が見る位置の区画 (自分のいる区画) から入るときも、その区画に面の証拠があれば
+   *   識別できないとする (既定)。'sightline' は自分の区画を調べず、壁に体を寄せたとき、自分の区画の中の面の向こうの区画を識別できると予測し続けた
    */
-  behindSurface: 'sightline' as 'sightline' | 'continued' | 'v1',
+  behindSurface: 'entry' as 'entry' | 'sightline' | 'continued' | 'v1',
+  /**
+   * (dev.24、§24.1) 見つけた食べ物に届く見込み (reachRate) の経験の数え方 (KI-24)。
+   * 'attempted' = 目指した (選んだ行動の食べる見込みの対象にした) 食べ物の結果だけを数える (既定)。
+   *   届いた: 食べた。届かなかった: その食べ物を目指した行動が、身体的に進めなくなって終わった (infeasible・edge)、
+   *   または道筋の上で届く見込みの行動を最後まで続けたのに食べられなかった (食べ物が無いと分かった場合を除く)。
+   *   他の候補が上回って変えた (動機の変化など。better・event) ・1 つ先の行動の途中で終わった・試行が終わった は、結果を数えない。
+   *   目指さなかった食べ物は数えない。同じ食べ物は 1 回だけ数え、届かなかった後で食べたら届いたにする
+   * 'v1' = dev.23 まで (見つけた食べ物をすべて分母にする。目指さなかった食べ物も届かなかったに数える)
+   */
+  reachCount: 'attempted' as 'attempted' | 'v1',
+  /**
+   * (dev.24、§24.2) まだ見ていない食べ物のための情報 (inst) の、時間あたりの評価の時間 (KI-25)。
+   * 'travel' = inst は食べたときの改善 (空腹の解消) の期待値なので、その時間に「見つけた後に食べ物へ行く時間の見込み」を足す (既定)。
+   *   未発見の食べ物: その行動で新しく見る区画への、その区画が見える最も近い見る位置からの距離の平均 ÷ 歩く速さ。
+   *   届くか分からない見えている食べ物: 行動の終わりの位置から、記憶している食べ物の位置までの距離 ÷ 歩く速さ。
+   *   好奇心の情報 (見つけること・分かること自体の価値) と、その他の項の時間は変えない (行動の時間だけ)
+   * 'v1' = dev.23 まで (inst も行動の時間だけで割る)
+   */
+  instTime: 'travel' as 'travel' | 'v1',
 };
 
 /**
  * (dev.19) afr の段階ごとの設定 (比較基準の固定)。修正のたびに新しい段階を足し、以前の段階はここで再現できる状態を保つ。
  * 'dev18' = dev.18 時点の既定 (段階 1 で比較基準として固定。指紋は tests/afr.test.ts で検査)
  */
-export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21' | 'dev22' | 'dev23';
-type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel' | 'gazeModel' | 'behindSurface'>;
-const OLD = { memoryModel: 'world', stallModel: 'obstacle', gazeModel: 'v1', behindSurface: 'v1' } as const;
+export type AfrStage = 'dev15' | 'dev16' | 'dev17' | 'dev18' | 'dev20' | 'dev21' | 'dev22' | 'dev23' | 'dev24';
+type AfrStageFlags = Pick<typeof AFR, 'infoModel' | 'findModel' | 'bodySense' | 'reachModel' | 'memoryModel' | 'stallModel' | 'gazeModel' | 'behindSurface' | 'reachCount' | 'instTime'>;
+const V1 = { reachCount: 'v1', instTime: 'v1' } as const;
+const OLD = { memoryModel: 'world', stallModel: 'obstacle', gazeModel: 'v1', behindSurface: 'v1', ...V1 } as const;
 export const AFR_STAGES: Record<AfrStage, AfrStageFlags> = {
   dev15: { infoModel: 'v1', findModel: 'v1', bodySense: 'v1', reachModel: 'v1', ...OLD },
   dev16: { infoModel: 'sightline', findModel: 'searched', bodySense: 'v1', reachModel: 'v1', ...OLD },
   dev17: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'v1', ...OLD },
   dev18: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', ...OLD },
   /** 段階 2: 施設に依存しない空間の記憶と、進めなかった経験を障害物の位置にしない */
-  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'v1', behindSurface: 'v1' },
+  dev20: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'v1', behindSurface: 'v1', ...V1 },
   /** 段階 3: 情報の予測を実際の視線・観察の時間に合わせる */
-  dev21: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'aligned', behindSurface: 'v1' },
+  dev21: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'aligned', behindSurface: 'v1', ...V1 },
   /** 段階 3 の追加: 止まって見る・休む・向きを変えるの予測を、実際に起きる視線に合わせる */
-  dev22: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'continued' },
+  dev22: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'body', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'continued', ...V1 },
   /** (dev.23、§21) 面の側から入る視線だけで面の隣の区画を識別できないとし (KI-20)、面の位置を知覚した区画は体の幅で通れるかを判断する (KI-21) */
-  dev23: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'sightline' },
+  dev23: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'sightline', ...V1 },
+  /** (dev.24、§24) 届く見込みを目指した食べ物の結果だけで数え (KI-24)、まだ見ていない食べ物のための情報の時間に行く時間を足す (KI-25)。KI-20 の判定で自分の区画も調べる */
+  dev24: { infoModel: 'sightline', findModel: 'searched', bodySense: 'held', reachModel: 'located', memoryModel: 'self', stallModel: 'tried', gazeModel: 'held', behindSurface: 'entry', reachCount: 'attempted', instTime: 'travel' },
 };
 /** AFR を指定した段階の設定にする (比較・検証用)。戻すときに使う、変更前の値を返す */
 export function setAfrStage(stage: AfrStage): AfrStageFlags {
-  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface };
+  const prev = { infoModel: AFR.infoModel, findModel: AFR.findModel, bodySense: AFR.bodySense, reachModel: AFR.reachModel, memoryModel: AFR.memoryModel, stallModel: AFR.stallModel, gazeModel: AFR.gazeModel, behindSurface: AFR.behindSurface, reachCount: AFR.reachCount, instTime: AFR.instTime };
   Object.assign(AFR, AFR_STAGES[stage]);
   return prev;
 }
@@ -209,7 +233,9 @@ export interface AfrDetail {
    */
   basis?: { clear: number; frontier: number; shadow: number };
   /** (dev.16) まだ見ていない所で食べ物を見つける見込み: 新しく見る区画 (補正後)、見つかる見込み、届く見込み、食べたときの改善 (動機) */
-  find?: { n: number; pFind: number; pReach: number; stake: number } | null;
+  find?: { n: number; pFind: number; pReach: number; stake: number; travel?: number } | null;
+  /** (dev.24) inst のうち、届くか分からない見えている食べ物のための情報の分と、その食べ物へ行く時間の見込み (instTime = 'travel' のとき) */
+  instRel?: { value: number; travel: number };
   /** (検証用、AFR.keepViews のときだけ) 予測した区画・死角とした区画・見る位置 */
   views?: { cells: number[]; shadow: number[]; points: Vec2[] };
 }
@@ -254,6 +280,8 @@ export interface AfrRecord {
   reason: AfrTerm | 'none';
   stop: AfrStop | null;
   pred: { T: number; L: number; cells: number; recheck: number; eatP: number };
+  /** (dev.24) 目指した食べ物 (食べる見込みの対象。道筋の上か、1 つ先か) */
+  target?: { id: string; via: 'path' | 'next' };
   /** 結果 */
   end?: AfrEnd;
   real?: { T: number; L: number; cells: number; ate: boolean };
@@ -353,6 +381,8 @@ export class AfrBrain extends AfBrain {
   private unconfirmedCount = 0;
   /** 見つけた食べ物のうち、食べられた (届いた) 数 */
   private reachedCount = 0;
+  /** (dev.24) 目指したが届かなかった食べ物 (後で食べた・無いと分かったら外す) */
+  private readonly reachFailed = new Set<string>();
   private readonly foundIds = new Set<string>();
   /** (dev.17) 体が進めないと感じた所 (今の状況の知覚。体から離れると消える) と、直前の身体命令・速さ (固有感覚) */
   readonly held: HeldPercept[] = [];
@@ -459,6 +489,8 @@ export class AfrBrain extends AfBrain {
   /** 見つけた食べ物に届く (食べられる) 見込み。'v1' では常に 1 (根拠のない仮定) */
   reachRate(): number {
     if (AFR.findModel === 'v1') return 1;
+    // (dev.24) 'attempted': 目指した食べ物の結果 (届いた・届かなかった) だけを分母にする。目指さなかった食べ物は数えない (KI-24)
+    if (AFR.reachCount === 'attempted') return (AFR.reachPrior.reached + this.reachedCount) / (AFR.reachPrior.found + this.reachedCount + this.reachFailed.size);
     return (AFR.reachPrior.reached + this.reachedCount) / (AFR.reachPrior.found + this.foodsFound);
   }
 
@@ -485,8 +517,8 @@ export class AfrBrain extends AfBrain {
     return { space, afr, knowledge, total: space + afr + knowledge };
   }
 
-  findExperience(): { found: number; reached: number; searched: number; unconfirmed: number; determined: number } {
-    return { found: this.foodsFound, reached: this.reachedCount, searched: this.searchedCount, unconfirmed: this.unconfirmedCount, determined: this.determinedCount };
+  findExperience(): { found: number; reached: number; failed: number; searched: number; unconfirmed: number; determined: number } {
+    return { found: this.foodsFound, reached: this.reachedCount, failed: this.reachFailed.size, searched: this.searchedCount, unconfirmed: this.unconfirmedCount, determined: this.determinedCount };
   }
 
   /** 食べ物 1 個で得られるエネルギーの見込み (最大に対する割合) */
@@ -595,6 +627,7 @@ export class AfrBrain extends AfBrain {
     this.foods.delete(foodId);
     this.ateCount++;
     if (this.foundIds.delete(foodId)) this.reachedCount++;
+    this.reachFailed.delete(foodId);
     this.ateFlag = true;
   }
 
@@ -716,6 +749,8 @@ export class AfrBrain extends AfBrain {
       if (f.gone || seen.has(f.id) || !this.shouldSee(f.pos, p)) continue;
       f.gone = true;
       this.foodGone++;
+      // (dev.24) 無いと分かった食べ物は、届かなかった経験ではない (存在の経験)
+      this.reachFailed.delete(f.id);
       this.vol.food.events++;
       this.vol.food.time += t - f.lastSeen;
       this.learnedPending++;
@@ -1160,6 +1195,7 @@ export class AfrBrain extends AfBrain {
       reason: mainReason(det),
       stop: chosen.kind === 'stand' || chosen.kind === 'rest' ? this.stopReason(cands) : null,
       pred: { T: det.T, L: det.L, cells: det.cells, recheck: det.recheck, eatP: det.eat?.p ?? 0 },
+      ...(det.eat ? { target: { id: det.eat.id, via: det.eat.via } } : {}),
     };
     this.sel.selections[chosen.kind]++;
     this.sel.reasons[record.reason]++;
@@ -1206,6 +1242,12 @@ export class AfrBrain extends AfBrain {
     const cells = r.real?.cells ?? 0;
     r.end = end;
     r.real = { T, L: pd.path, cells, ate: end === 'ate' };
+    // (dev.24、KI-24) 目指した食べ物に届かなかった経験: 身体的に進めなくなった (infeasible・edge)、または道筋の上で届く見込みの行動を
+    // 最後まで続けたのに食べられなかった。他の候補が上回って変えた (better・event)・1 つ先の行動の途中は、届かなかったとはしない
+    if (AFR.reachCount === 'attempted' && r.target && end !== 'ate') {
+      const f = this.foods.get(r.target.id);
+      if (f && !f.gone && (end === 'infeasible' || end === 'edge' || (end === 'completed' && r.target.via === 'path'))) this.reachFailed.add(r.target.id);
+    }
     // 途中で変えた行動は、見込みの時間のうち経過した割合だけ予測を数える
     const frac = r.pred.T > 0 ? Math.min(1, T / r.pred.T) : 1;
     const predCells = (r.pred.cells + r.pred.recheck) * frac;
@@ -1291,7 +1333,9 @@ export class AfrBrain extends AfBrain {
       for (let d = 0.05; d < L; d += 0.05) {
         const e = sb.cellOf({ x: c.x + ux * d, z: c.z + uz * d });
         if (e === i) continue;
-        if (e < 0 || e === self) return false;
+        if (e < 0) return false;
+        // (dev.24、'entry') 自分のいる区画から入る視線も、その区画に面の証拠があれば遮られうる ('sightline' は自分の区画を調べない)
+        if (e === self) return AFR.behindSurface === 'entry' && sb.evidence('surface', e, t) > 0.05;
         return sb.evidence('surface', e, t) > 0.05 || maybeContinued(e);
       }
       return false;
@@ -1342,7 +1386,7 @@ export class AfrBrain extends AfBrain {
           // この区画は識別できるとは予測せず (死角)、面がこの区画を出る所まで続くとみなして、その先の視線を見積もる
           let hn = AFR.behindSurface !== 'v1' && !surf && !this.determined[i] && !contentSeen(i) ? surfaceNextTo(i) : -1;
           // (dev.23) 視線が面の側から入るときだけ (KI-20)
-          if (hn >= 0 && AFR.behindSurface === 'sightline' && !enteredFromSurface(pos, i, self)) hn = -1;
+          if (hn >= 0 && (AFR.behindSurface === 'sightline' || AFR.behindSurface === 'entry') && !enteredFromSurface(pos, i, self)) hn = -1;
           if (hn >= 0) {
             if (hn >= E) break;
             if (und && dc <= AFR.floorRange) v.shadow.add(i);
@@ -1441,6 +1485,8 @@ export class AfrBrain extends AfBrain {
       views?: AfrDetail['views'];
       eat: AfrDetail['eat'];
       eatT: number;
+      /** (dev.24) 見る位置 (止まる行動は今の位置、移動は道筋の見る位置) */
+      pts?: Vec2[];
     };
     const raws: Raw[] = [];
     const viewOf = (pts: { pos: Vec2; facing: number }[], outsideOf?: number, half = sweepHalf) => {
@@ -1595,6 +1641,7 @@ export class AfrBrain extends AfBrain {
         views: vw.views,
         eat,
         eatT,
+        pts: pts.map((q) => q.pos),
       });
     }
 
@@ -1608,8 +1655,10 @@ export class AfrBrain extends AfBrain {
       const d = Math.hypot(dx, dz);
       for (let u = 0; u <= d; u += 0.5) for (const i of sb.cellsWithin({ x: p.pos.x + (dx * u) / d, z: p.pos.z + (dz * u) / d }, AFR.corridor)) if (!this.determined[i]) U.add(i);
       for (const i of sb.cellsWithin(f.pos, AFR.foodSurround)) if (!this.determined[i]) U.add(i);
-      return { U, stake: pe * stakeNow };
+      return { U, stake: pe * stakeNow, pos: f.pos };
     });
+    /** (dev.24、KI-25) 見つけた・届くと分かった後に、食べ物へ行く時間の見込み (1 つ先の食べる見込みと同じ形: 歩く速さで、口が届くまで) */
+    const travelTo = (d: number) => Math.max(0, d - reachTot) / b.walkSpeed + b.walkSpeed / b.accel;
 
     const out: AfCandidate[] = [];
     this.lastDetail = new Map();
@@ -1617,12 +1666,21 @@ export class AfrBrain extends AfBrain {
       const ratio = this.cellRatio(r.c.kind);
       const expected = ratio * (r.cells.size + r.recheck);
       let inst = 0;
+      let instRelPos: Vec2 | null = null;
       for (const x of relevant) {
         if (x.U.size === 0) continue;
         let hit = 0;
         for (const i of r.cells) if (x.U.has(i)) hit++;
-        inst = Math.max(inst, x.stake * Math.min(1, (ratio * hit) / x.U.size));
+        const v = x.stake * Math.min(1, (ratio * hit) / x.U.size);
+        if (v > inst) {
+          inst = v;
+          instRelPos = x.pos;
+        }
       }
+      const instRel = inst;
+      const travelOn = AFR.instTime === 'travel' && AFR.valueBasis === 'rate';
+      const vpts = r.pts && r.pts.length ? r.pts : [p.pos];
+      const endPos = vpts[vpts.length - 1];
       // 見たことのない所で食べ物が見つかる見込み (経験から推定。§11.4 の 1、§14.2)。
       // 動機 (食べたときの改善 stakeNow) と、見つかる見込み・届く見込みは別に求めて掛ける (空腹で見込みは上がらない)
       let find: AfrDetail['find'] = null;
@@ -1633,9 +1691,30 @@ export class AfrBrain extends AfBrain {
         const pReach = this.reachRate();
         inst += pFind * pReach * stakeNow;
         find = { n: ratio * r.cells.size, pFind, pReach, stake: stakeNow };
+        // (dev.24、KI-25) 見つけた後に行く時間: 新しく見る区画への、その区画が見える最も近い見る位置からの距離の平均
+        if (travelOn && r.cells.size > 0 && pFind > 0) {
+          let sum = 0;
+          for (const i of r.cells) {
+            const c = sb.cellCenter(i);
+            let dmin = Infinity;
+            for (const q of vpts) dmin = Math.min(dmin, Math.hypot(c.x - q.x, c.z - q.z));
+            sum += dmin;
+          }
+          find.travel = travelTo(sum / r.cells.size);
+        }
       }
       const o = outcome({ T: r.T, Tmove: r.T, dist: r.dist, run: r.run, rest: r.rest, learn: expected, eatP: r.eat?.p ?? 0, eatT: r.eatT, inst });
-      const value = AFR.valueBasis === 'rate' ? o.total / Math.max(r.T, 1e-3) : o.total;
+      const Tv = Math.max(r.T, 1e-3);
+      let instSplit: AfrDetail['instRel'];
+      let value = AFR.valueBasis === 'rate' ? o.total / Tv : o.total;
+      if (travelOn) {
+        // (dev.24、KI-25) inst は食べたときの改善 (空腹の解消) の期待値なので、利益が得られるまでの時間 (行動の時間 + 食べ物へ行く時間) で割る。
+        // 好奇心の情報 (見つけること・分かること自体) と他の項は、行動の時間だけで割る
+        const instFind = inst - instRel;
+        const relT = instRelPos ? travelTo(Math.hypot(instRelPos.x - endPos.x, instRelPos.z - endPos.z)) : 0;
+        value = (o.total - inst) / Tv + instRel / (Tv + relT) + instFind / (Tv + (find?.travel ?? 0));
+        instSplit = { value: instRel, travel: relT };
+      }
       const detail: AfrDetail = {
         T: r.T,
         L: r.c.kind === 'move' || r.c.kind === 'back' ? r.dist : 0,
@@ -1648,6 +1727,7 @@ export class AfrBrain extends AfBrain {
         basis: r.basis,
         find,
         views: r.views,
+        ...(instSplit ? { instRel: instSplit } : {}),
       };
       this.lastDetail.set(r.c.key, detail);
       out.push({

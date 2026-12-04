@@ -1091,8 +1091,16 @@ function setVariant(v: string): void {
   } else if (v === 'ki21') {
     setAfrStage('dev22');
     AFR.reachModel = 'located';
+  } else if (v === 'entry' || v === 'ki24' || v === 'ki25' || v === 'entry+ki24' || v === 'entry+ki25') {
+    // (dev.24) dev.23 に、自分の区画の面の判定 (entry)・KI-24・KI-25 を 1 つずつ足す
+    setAfrStage('dev23');
+    if (v.includes('entry')) AFR.behindSurface = 'entry';
+    if (v.includes('ki24')) AFR.reachCount = 'attempted';
+    if (v.includes('ki25')) AFR.instTime = 'travel';
   } else setAfrStage(v as AfrStage);
 }
+// (dev.24) AFR_VARIANT=dev23|ki24|ki25|dev24 などで、全体の設定を変えて各モードを動かす
+if (process.env.AFR_VARIANT) setVariant(process.env.AFR_VARIANT);
 
 if (mode === 'dev23') {
   // (dev.23、§21) dev22 / ki20 (面の隣の区画の視線の判断だけ) / ki21 (面の位置と体の幅だけ) / dev23 (両方) を同じ施設・シード・初期条件で比べる。
@@ -1171,8 +1179,8 @@ if (mode === 'stage5') {
   // 施設の食べ物は食べると別の位置に同じ id で再び現れる。個体は食べた食べ物を忘れるので、再び見えたものは新しく見つけた食べ物として数える。
   // ここでも「見つけてから、食べるか試行が終わるまで」を 1 つの食べ物として数える
   const species = (process.env.SPECIES ?? 'monkey') as 'monkey';
-  console.log('| 施設 | 生理 | 試行 | 見つけた | 届いた (食べた) | 目指したが届かなかった | 目指さなかった | 試行の終わりの届く見込み | 届く見込み (目指した食べ物だけで数えた場合) | 見つけた時点の空腹の平均 |');
-  console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  console.log('| 施設 | 生理 | 試行 | 見つけた | 届いた (食べた) | 目指したが届かなかった | 目指さなかった | 試行の終わりの届く見込み | 届く見込み (目指した食べ物だけで数えた場合) | 見つけた時点の空腹の平均 | 個体が数えた届かなかった (dev.24) | 目指した行動の終わり方 (食べた / 変えた / 進めなくなった / 最後まで続けた) |');
+  console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
   for (const ph of ['P0', 'P1']) {
     for (let k = 1; k <= N; k++) {
       const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr', physiology: phys(ph) }, k);
@@ -1184,8 +1192,18 @@ if (mode === 'stage5') {
       let missed = 0;
       let never = 0;
       const hungerAtFind: number[] = [];
+      const ends = { ate: 0, better: 0, stuck: 0, completed: 0 };
+      const seenRec = new WeakSet<object>();
       while (!sim.done) {
         sim.step();
+        for (const r of b.records) {
+          if (!r.end || !r.target || seenRec.has(r)) continue;
+          seenRec.add(r);
+          if (r.end === 'ate') ends.ate++;
+          else if (r.end === 'better' || r.end === 'event') ends.better++;
+          else if (r.end === 'infeasible' || r.end === 'edge') ends.stuck++;
+          else ends.completed++;
+        }
         for (const id of priv.foods.keys()) if (!open.has(id)) { open.set(id, { targeted: false }); found++; hungerAtFind.push(b.needs().energy); }
         const e = b.lastAf?.chosen.afr?.eat;
         if (e && open.has(e.id)) open.get(e.id)!.targeted = true;
@@ -1194,7 +1212,7 @@ if (mode === 'stage5') {
       for (const o of open.values()) if (o.targeted) missed++; else never++;
       const x = b.findExperience();
       const att = reached + missed;
-      console.log(`| ${scenarioId} | ${ph} | ${k} | ${x.found} (${found}) | ${x.reached} (${reached}) | ${missed} | ${never} | ${f(b.reachRate(), 2)} | ${f((AFR.reachPrior.reached + reached) / (AFR.reachPrior.found + att), 2)} | ${f(mean(hungerAtFind), 2)} |`);
+      console.log(`| ${scenarioId} | ${ph} | ${k} | ${x.found} (${found}) | ${x.reached} (${reached}) | ${missed} | ${never} | ${f(b.reachRate(), 2)} | ${f((AFR.reachPrior.reached + reached) / (AFR.reachPrior.found + att), 2)} | ${f(mean(hungerAtFind), 2)} | ${x.failed} | ${ends.ate} / ${ends.better} / ${ends.stuck} / ${ends.completed} |`);
     }
   }
 }
@@ -1252,6 +1270,7 @@ if (mode === 'stage6inst') {
   const tFind: number[] = [];
   const chosenT: number[] = [];
   const altT = { 3: [] as number[], 6: [] as number[] } as Record<number, number[]>;
+  const travels: number[] = [];
   for (let k = 1; k <= N; k++) {
     const sim = createSimulation({ ...DEFAULT_CONFIG, scenarioId, species, mindModel: 'afr' }, k);
     const b = sim.agents[0].brain as AfrBrain;
@@ -1268,7 +1287,8 @@ if (mode === 'stage6inst') {
       const feas = d.candidates.filter((c) => c.feasibility > 0);
       if (!feas.length) continue;
       decisions++;
-      const ch = priv.lastDetail.get(d.chosen.key)!;
+      const ch = priv.lastDetail.get(d.chosen.key)! as { T: number; total: number; gains: Record<string, number>; find?: { travel?: number } | null };
+      if (ch.find?.travel !== undefined) travels.push(ch.find.travel);
       const pos = Object.values(ch.gains).reduce((a, x) => a + Math.max(0, x), 0);
       if (pos > 0) instShare += Math.max(0, ch.gains.inst) / pos;
       if (b.records.at(-1)?.reason === 'inst') instMain++;
@@ -1293,5 +1313,5 @@ if (mode === 'stage6inst') {
     }
   }
   const med = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
-  console.log(`| ${scenarioId} | ${species} | ${decisions} | ${f((100 * instMain) / decisions, 0)}% | ${f((100 * instShare) / decisions, 0)}% | ${f(mean(tFind), 1)} (${tFind.length}) | ${f((100 * changed[3]) / decisions, 0)}% (${changed[3] ? f((100 * shorter[3]) / changed[3], 0) : '—'}%) | ${f((100 * changed[6]) / decisions, 0)}% (${changed[6] ? f((100 * shorter[6]) / changed[6], 0) : '—'}%) | ${f(mean(chosenT), 2)} → ${f(mean(altT[3]), 2)} / ${f(mean(altT[6]), 2)} | ${f(med(chosenT), 2)} → ${f(med(altT[3]), 2)} / ${f(med(altT[6]), 2)} |`);
+  console.log(`| ${scenarioId} | ${species} | ${decisions} | ${f((100 * instMain) / decisions, 0)}% | ${f((100 * instShare) / decisions, 0)}% | ${f(mean(tFind), 1)} (${tFind.length}) | ${f((100 * changed[3]) / decisions, 0)}% (${changed[3] ? f((100 * shorter[3]) / changed[3], 0) : '—'}%) | ${f((100 * changed[6]) / decisions, 0)}% (${changed[6] ? f((100 * shorter[6]) / changed[6], 0) : '—'}%) | ${f(mean(chosenT), 2)} → ${f(mean(altT[3]), 2)} / ${f(mean(altT[6]), 2)} | ${f(med(chosenT), 2)} → ${f(med(altT[3]), 2)} / ${f(med(altT[6]), 2)} | ${travels.length ? f(mean(travels), 2) : '—'} |`);
 }
