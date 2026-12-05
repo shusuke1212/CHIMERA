@@ -21,17 +21,17 @@
 
 | 項目 | 状態 |
 | --- | --- |
-| 第一期「知能の形成」 | 段階 7 (総合比較と固定) まで完了。最終承認待ち ([docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md)) |
-| 固定する知能モデル | `afr` の v0.2.0-dev.24 の設定 (`AFR_STAGES.dev24`)、コミット `017ce88`。指紋は `tests/phase1.test.ts` |
-| 版 | `package.json` = `0.2.0-dev.24`。安定版 (Release) は v0.1.1 だけ。v0.2.0 の Release は提案中 (PHASE1_REPORT §6.2、未承認) |
-| 公開 | https://shusuke1212.github.io/CHIMERA/ — `/stable/` (v0.1.1)・`/versions/v0.1.1/`・`/main/` (承認済みの最新) |
+| 第一期「知能の形成」 | 段階 7 (総合比較と固定) まで完了。2026-12-05 に最終承認 ([docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md)) |
+| 固定した知能モデル | `afr` の `AFR_STAGES.dev24` の設定 (v0.2.0-dev.24 で作った設定。v0.2.0 は版の番号だけを変えたもの)。指紋は `tests/phase1.test.ts` |
+| 版 | `package.json` = `0.2.0` (第一期の安定版)。リリースノートは [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md)。タグ `v0.2.0` と Release は承認後に `release.yml` で作る |
+| 公開 | https://shusuke1212.github.io/CHIMERA/ — `/stable/` (最新の安定版。Release 後は v0.2.0)・`/versions/v0.2.0/`・`/versions/v0.1.1/` (変更しない)・`/main/` (承認済みの最新) |
 | 第二期「身体の形成」 | 構想の記録だけ ([docs/PHASE2_PLAN.md](docs/PHASE2_PLAN.md))。実装・新しいリポジトリ・新しい依存関係はまだ作らない |
 | 知能の追加開発 | 原則として終了。保留中の課題には手を付けない |
 
 ## 4. 利用者の決まり (必ず守る)
 
 - **実機確認と承認が完了するまで main にマージしない。** PR のマージは報告と承認を待つ。
-- **GitHub Releases の作成・タグ付けは、明示的な指示があるまで行わない。**
+- **GitHub Releases の作成・タグ付けは、明示的な指示があるまで行わない。** (v0.2.0 は 2026-12-05 に指示あり。それ以外の版は改めて指示を待つ)
 - **GitHub のアクセストークンをブラウザ側に埋め込まない。** 外部通信をしない (CSP `'self'`)。
 - 利用者は Windows の Chrome / Edge で GitHub Pages の URL を開くだけ。npm・Node・管理者権限を求めない。
 - 報告・UI の文言は日本語。CI 合格後に 6 項目で報告する (版・変更・自動テスト・実機確認の URL・確認項目・PR の URL)。

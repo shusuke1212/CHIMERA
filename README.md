@@ -5,7 +5,7 @@
 
 効率よく餌を集める AI や最短経路を探す AI ではなく、知覚・記憶・内部状態・身体能力・環境との相互作用から生物らしい行動が生まれる仕組みを研究する。
 
-安定版は **v0.1.1**。開発版は **v0.2.0-dev.24** で、第一期研究「知能の形成」の最終版 (固定する知能は研究用モデル afr、[docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md))。
+**v0.2.0** は第一期研究「知能の形成」の安定版 (固定版) で、固定した知能は研究用モデル afr の `AFR_STAGES.dev24` の設定 ([docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md)・[docs/releases/v0.2.0.md](docs/releases/v0.2.0.md))。前の安定版 v0.1.1 も公開を続ける。
 実験体は 1 体 (サル型 / ネコ型を切替)、学習は既定で OFF。引継ぎの入口は [HANDOFF.md](HANDOFF.md)。
 
 ## 使う人へ (インストール不要)

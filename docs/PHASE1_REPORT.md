@@ -184,7 +184,7 @@
 | 項目 | 値 |
 | --- | --- |
 | モデル | `afr` (`src/mind/afrBrain.ts`) |
-| 版 | v0.2.0-dev.24 |
+| 版 | v0.2.0-dev.24 で作った設定。安定版 **v0.2.0** として固定 (2026-12-05 承認、案 A。版の番号以外は同じ動作) |
 | コミット | `017ce88db246607f53af12a09e8702478b4737c6` (`main`、PR #36 のマージ。PR の先頭は `b32df4c`) |
 | 設定 (段階の旗) | `AFR_STAGES.dev24` = `infoModel: 'sightline'`, `findModel: 'searched'`, `bodySense: 'held'`, `reachModel: 'located'`, `memoryModel: 'self'`, `stallModel: 'tried'`, `gazeModel: 'held'`, `behindSurface: 'entry'`, `reachCount: 'attempted'`, `instTime: 'travel'` |
 | 数値 | `AFR` の他の値 (駆動関数 n=4・m=3・w=1、評価の周期 0.2 秒、温度 0.1、変更の差 0.3、事前の見込みなど。すべて仮置き) |
@@ -195,14 +195,14 @@
 
 他のモデルの指紋は、それぞれのテスト (`tests/baseline.test.ts`・`b1`・`c1`・`c2a`・`c2b1`・`af3`・`afr`) で固定済み。
 
-### 6.2 固定の方法 (提案。確定は承認後)
+### 6.2 固定の方法 (2026-12-05 に案 A を承認)
 
 **このPRで行ったこと** (アプリの動作・配布物は変えていない):
 
 - `tests/phase1.test.ts`: 既定の afr が dev.24 の設定であること、5 つの施設・種の指紋を検査する。今後、身体や知能を変えてこの指紋が変わる変更は、テストで止まる。
 - 第一期の afr は、今後 afr を変える場合も `setAfrStage('dev24')` で再現できるようにする (既存の段階の仕組みと同じ)。
 
-**提案 (承認後に行う。今は行っていない)**:
+**提案** (案 A を承認。v0.2.0 の PR で版を上げ、リリースノート `docs/releases/v0.2.0.md` を追加した。タグと Release は承認後に `release.yml` で作る):
 
 | 案 | 内容 | 利点 | 注意 |
 | --- | --- | --- | --- |

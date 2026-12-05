@@ -8,7 +8,8 @@ CHIMERA は **GitHub Pages の実験場** で使う。Windows の Chrome / Edge 
 | URL | 用途 |
 | --- | --- |
 | https://shusuke1212.github.io/CHIMERA/ | 入口ページ |
-| https://shusuke1212.github.io/CHIMERA/stable/ | **正式な実験場** (最新の安定版。現在 v0.1.1) |
+| https://shusuke1212.github.io/CHIMERA/stable/ | **正式な実験場** (最新の安定版。v0.2.0 の Release 後は v0.2.0) |
+| https://shusuke1212.github.io/CHIMERA/versions/v0.2.0/ | 第一期研究の固定版 (Release 後に作られる。変更しない) |
 | https://shusuke1212.github.io/CHIMERA/versions/v0.1.1/ | 過去の安定版 (再現実験用。変更しない) |
 | https://shusuke1212.github.io/CHIMERA/main/ | 承認済みの最新版 (未リリース) |
 
